@@ -1,6 +1,6 @@
 # CAIRN-TR-2026-03 — `Motif-Rust`: Compiler-Verified Compact Rust Specialists (`2B–4B`)
 
-**Status:** Active (2/3 Baseline Models Verified on `rustc 1.100.1 + clippy 0.1.100`; `Qwen3.5-4B` Running)  
+**Status:** Active (3/3 Core Baseline Models Verified on `rustc 1.100.1 + clippy 0.1.100`; Adding `MiniCPM5-2B` & `Nanbeige4.3-3B` Frontier Comparison Next)  
 **Lab:** [Cairn Artificial Intelligence](https://cairnlab.cv) · **Hub:** [huggingface.co/CairnLab](https://huggingface.co/CairnLab)
 
 ---
@@ -30,7 +30,7 @@ Every model is evaluated deterministically (`temperature = 0.0`, `max_new_tokens
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `Qwen/Qwen3.5-2B` | `non_thinking` | 70.0% | **46.7%** | 50.0% | 70.0% | — | — | 156.9 | 0.229 |
 | `Qwen/Qwen2.5-Coder-3B-Instruct` | `non_thinking` | **86.7%** | **76.7%** | **83.3%** | 70.0% | **0.0%** | 10.0% | **86.3** | **0.130** |
-| `Qwen/Qwen3.5-4B` *(4-bit)* | `non_thinking` | *running* | *running* | *running* | *running* | *running* | *running* | *running* | *running* |
+| `Qwen/Qwen3.5-4B` *(FP16, Kaggle 2×T4)* | `non_thinking` | 83.3% | **63.3%** | **83.3%** (`+20.0%`) | **83.3%** | 3.3% | 10.0% | 110.4 | **0.121** |
 
 ### B. Cairn Rust Systems & Borrow-Checker Suite (`N = 21`)
 
@@ -38,7 +38,7 @@ Every model is evaluated deterministically (`temperature = 0.0`, `max_new_tokens
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `Qwen/Qwen3.5-2B` | `non_thinking` | 19.0% | **9.5%** | 9.5% (`+0.0%`) | 9.5% | — | — | 436.5 | 0.384 |
 | `Qwen/Qwen2.5-Coder-3B-Instruct` | `non_thinking` | **28.6%** | **19.1%** | **23.8%** (`+4.7%`) | 9.5% | **23.8%** | **52.4%** | **283.3** | **0.179** |
-| `Qwen/Qwen3.5-4B` *(4-bit)* | `non_thinking` | *running* | *running* | *running* | *running* | *running* | *running* | *running* | *running* |
+| `Qwen/Qwen3.5-4B` *(FP16, Kaggle 2×T4)* | `non_thinking` | 23.8% | **14.3%** | **28.6%** (`+14.3%`) | 9.5% | **19.1%** | **23.8%** | 602.3 | 0.316 |
 
 ### Key Empirical Findings (Pre-Training Selection)
 1. **The Systems Rust Cliff:** Even `Qwen2.5-Coder-3B-Instruct` — which achieves a strong **76.7% Pass@1 (`83.3%` with 1-turn repair)** on `MultiPL-E humaneval-rs` — **drops 4× to 19.1% (`4/21`)** on real systems Rust (`lifetimes 'a`, `Cow<'a, str>`, `split_at_mut`, `Error`/`Display`/`?`, arena `LruCache`, `std::thread::scope`), failing **76.2%** of tasks on strict Rust borrow-checker (`23.8%`) and type/trait (`52.4%`) errors.

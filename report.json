@@ -68,6 +68,39 @@
           "mean_entropy": 0.13
         }
       }
+    },
+    {
+      "model": "Qwen3.5-4B",
+      "model_id": "Qwen/Qwen3.5-4B",
+      "mode": "non_thinking",
+      "precision": "fp16",
+      "elapsed_sec": 2589.32,
+      "by_suite": {
+        "cairn_systems": {
+          "n": 21,
+          "compile_at_1_pct": 23.81,
+          "pass_at_1_pct": 14.29,
+          "pass_at_1_repair_pct": 28.57,
+          "clippy_clean_pct": 9.52,
+          "borrow_checker_err_pct": 19.05,
+          "type_trait_err_pct": 23.81,
+          "mean_tokens": 602.3,
+          "mean_tok_per_s": 10.7,
+          "mean_entropy": 0.3157
+        },
+        "multiple_e_humaneval_rs": {
+          "n": 30,
+          "compile_at_1_pct": 83.33,
+          "pass_at_1_pct": 63.33,
+          "pass_at_1_repair_pct": 83.33,
+          "clippy_clean_pct": 83.33,
+          "borrow_checker_err_pct": 3.33,
+          "type_trait_err_pct": 10.0,
+          "mean_tokens": 110.4,
+          "mean_tok_per_s": 10.3,
+          "mean_entropy": 0.1213
+        }
+      }
     }
   ],
   "post_training_results": []
