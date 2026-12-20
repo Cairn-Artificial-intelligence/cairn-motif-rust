@@ -2,12 +2,17 @@
 """Stage B — Compiler-in-the-Loop RLVR for Cairn Motif-Rust.
 
 Directly optimizes a compact Rust model (2B-4B) against REAL parallel `rustc`/`clippy-driver`
-compilation, unit tests, anti-cheat checks, and token budgets using:
-- SAPO (Qwen arXiv:2511.20347 smooth asymmetric sigmoid gate) OR Dr.GRPO + DAPO Clip-Higher
-- Dynamic Sampling (skip 0/G and G/G zero-variance groups)
+compilation, unit tests, anti-cheat checks, and optional Phase-2 length shaping using:
+- Default `dapo_drgrpo`: Dr.GRPO unbiased advantage + DAPO Clip-Higher [0.80, 1.28] + Dynamic Sampling
+  (our empirically verified CAIRN-TR-2026-02 winner over Vanilla GRPO and SAPO+Tree-GRPO)
+- `MGPO` difficulty weighting: w(q) = max(0.25, 4 * p(q) * (1 - p(q))) focusing updates at p(q) ~ 0.5
+- Two-Phase `Long2Short` (`--reward-phase accuracy` vs `--reward-phase long2short`): zero premature
+  length compression during Phase 1, conciseness bonus ONLY on passing code in Phase 2
 - Beyond-the-80/20-Rule (gradient ONLY on top-20% highest-entropy fork tokens)
-- Zero-leakage training split: trains ONLY on MultiPL-E humaneval-rs [30..155] (126 tasks),
-  keeping MultiPL-E [0..29] (30 tasks) and all 21 Cairn Systems tasks 100% held-out!
+- Strict 3-way zero-leakage split:
+  * Blind test: MultiPL-E [0..29] (30 tasks) + 21 Cairn Systems tasks (NEVER seen in training!)
+  * Dev selection: MultiPL-E [30..45] (16 tasks)
+  * RLVR training: MultiPL-E [46..155] (110 tasks)
 """
 
 from __future__ import annotations
@@ -15,10 +20,12 @@ from __future__ import annotations
 import argparse
 import gc
 import json
-import math
 import os
 import random
+import shutil
+import subprocess
 import sys
+import tarfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,6 +43,7 @@ from motif_rust.datasets import MultiPLERustTask, load_multiple_e_humaneval_rs  
 from motif_rust.verifier import (  # noqa: E402
     stitch_multiple_e_rust,
     verify_batch_parallel,
+    verify_rust_source,
 )
 
 SYSTEM_PROMPT = (
@@ -45,13 +53,51 @@ SYSTEM_PROMPT = (
 )
 
 
+def collect_eos_ids(tokenizer: Any, model: Any = None) -> set[int]:
+    eos_ids: set[int] = set()
+    candidates = [getattr(tokenizer, "eos_token_id", None)]
+    if model is not None:
+        candidates.append(getattr(getattr(model, "generation_config", None), "eos_token_id", None))
+        candidates.append(getattr(getattr(model, "config", None), "eos_token_id", None))
+    for c in candidates:
+        if isinstance(c, int):
+            eos_ids.add(c)
+        elif isinstance(c, (list, tuple, set)):
+            eos_ids.update(int(x) for x in c if x is not None)
+    return eos_ids
+
+
+def compute_mgpo_group_weight(
+    passed: list[bool],
+    rewards: list[float],
+    *,
+    min_weight: float = 0.25,
+) -> float:
+    """MGPO difficulty weight peaking at 1.0 when group pass probability p(q) = 0.5.
+
+    If a group has mixed pass/fail outcomes, uses binary pass fraction p_hat = mean(passed).
+    If all fail tests but some compile (dense compiler shaping), falls back to mean(rewards) so
+    borrow-checker learning still gets informative weighting with floor `min_weight`.
+    """
+    if not rewards:
+        return min_weight
+    n_pass = sum(1 for x in passed if x)
+    if 0 < n_pass < len(passed):
+        p_hat = n_pass / len(passed)
+    else:
+        p_hat = sum(rewards) / len(rewards)
+    p_hat = min(1.0, max(0.0, float(p_hat)))
+    w = 4.0 * p_hat * (1.0 - p_hat)
+    return round(max(min_weight, min(1.0, w)), 4)
+
+
 def compute_sapo_or_dapo_loss(
     student_logprobs: Any,
     old_logprobs: Any,
     advantages: Any,
     active_mask: Any,
     *,
-    algo: str = "sapo",
+    algo: str = "dapo_drgrpo",
     clip_low: float = 0.20,
     clip_high: float = 0.28,
     sapo_tau_pos: float = 1.0,
@@ -124,6 +170,27 @@ def _render_prompt(tokenizer: Any, task: MultiPLERustTask) -> str:
     return f"SYSTEM:\n{SYSTEM_PROMPT}\n\nUSER:\n{task.format_instruct_prompt()}\n\nASSISTANT:\n"
 
 
+def _resolve_init_adapter(spec: str | None) -> str | None:
+    """Resolve an init adapter from a local directory, .tar.gz archive, or HF repo ID."""
+    if not spec:
+        return None
+    p = Path(spec)
+    if p.exists() and p.is_file() and (p.name.endswith(".tar.gz") or p.name.endswith(".tgz")):
+        extract_root = Path("/tmp/cairn_init_adapter")
+        if extract_root.exists():
+            shutil.rmtree(extract_root)
+        extract_root.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(p, "r:gz") as tf:
+            tf.extractall(extract_root)
+        if (extract_root / "adapter_config.json").exists():
+            return str(extract_root)
+        for child in extract_root.iterdir():
+            if child.is_dir() and (child / "adapter_config.json").exists():
+                return str(child)
+        raise FileNotFoundError(f"No adapter_config.json found inside {p}")
+    return spec
+
+
 @dataclass
 class RolloutGroup:
     task_id: str
@@ -134,6 +201,7 @@ class RolloutGroup:
     rewards: list[float]
     compiled: list[bool]
     passed: list[bool]
+    mgpo_weight: float = 1.0
 
 
 def _sample_rollout(
@@ -152,7 +220,7 @@ def _sample_rollout(
     dev = next(model.parameters()).device
     inp = torch.tensor([prompt_ids], dtype=torch.long, device=dev)
     pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else (tokenizer.eos_token_id or 0)
-    eos_id = tokenizer.eos_token_id
+    eos_ids = collect_eos_ids(tokenizer, model)
 
     gen_kwargs: dict[str, Any] = {
         "input_ids": inp,
@@ -164,8 +232,6 @@ def _sample_rollout(
         "return_dict_in_generate": True,
         "use_cache": True,
     }
-    if eos_id is not None:
-        gen_kwargs["eos_token_id"] = eos_id
 
     with torch.no_grad():
         try:
@@ -176,8 +242,11 @@ def _sample_rollout(
             step_logits = out.scores
 
     gen_ids = out.sequences[0, len(prompt_ids) :].detach().cpu().tolist()
-    if eos_id is not None and eos_id in gen_ids:
-        gen_ids = gen_ids[: gen_ids.index(eos_id) + 1]
+    if eos_ids:
+        for idx, tid in enumerate(gen_ids):
+            if tid in eos_ids:
+                gen_ids = gen_ids[: idx + 1]
+                break
     t_len = min(len(gen_ids), len(step_logits))
     gen_ids = gen_ids[:t_len]
 
@@ -200,6 +269,71 @@ def _sample_rollout(
     return gen_ids, lps, ents, text
 
 
+def _eval_dev_greedy(
+    model: Any,
+    tokenizer: Any,
+    dev_tasks: list[MultiPLERustTask],
+    *,
+    max_new_tokens: int = 512,
+) -> dict[str, float]:
+    import torch
+
+    model.eval()
+    if hasattr(model, "config"):
+        model.config.use_cache = True
+    dev = next(model.parameters()).device
+    eos_ids = collect_eos_ids(tokenizer, model)
+    pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else (tokenizer.eos_token_id or 0)
+
+    n_comp = 0
+    n_pass = 0
+    tot_toks = 0
+    for task in dev_tasks:
+        p_str = _render_prompt(tokenizer, task)
+        enc = tokenizer(p_str, return_tensors="pt", add_special_tokens=False)
+        inp = enc["input_ids"].to(dev)
+        attn = enc.get("attention_mask")
+        if attn is not None:
+            attn = attn.to(dev)
+        kw: dict[str, Any] = {
+            "input_ids": inp,
+            "max_new_tokens": max_new_tokens,
+            "do_sample": False,
+            "pad_token_id": pad_id,
+            "use_cache": True,
+        }
+        if attn is not None:
+            kw["attention_mask"] = attn
+        with torch.no_grad():
+            out = model.generate(**kw)
+        gen_ids = out[0, inp.shape[1] :].detach().cpu().tolist()
+        if eos_ids:
+            for idx, tid in enumerate(gen_ids):
+                if tid in eos_ids:
+                    gen_ids = gen_ids[:idx]
+                    break
+        tot_toks += len(gen_ids)
+        raw = tokenizer.decode(gen_ids, skip_special_tokens=True)
+        full_src, ext = stitch_multiple_e_rust(task.prompt, raw, task.tests)
+        ver = verify_rust_source(
+            task_id=task.task_id,
+            full_source=full_src,
+            extracted_code=ext,
+            use_clippy=False,
+            total_tokens=len(gen_ids),
+            length_penalty=False,
+        )
+        n_comp += int(ver.compiled)
+        n_pass += int(ver.passed_tests)
+
+    n = max(len(dev_tasks), 1)
+    return {
+        "dev_compile_pct": round(100.0 * n_comp / n, 2),
+        "dev_pass_pct": round(100.0 * n_pass / n, 2),
+        "dev_mean_tokens": round(tot_toks / n, 1),
+    }
+
+
 def main() -> int:
     import torch
     from peft import LoraConfig, PeftModel, get_peft_model, prepare_model_for_kbit_training
@@ -207,9 +341,16 @@ def main() -> int:
 
     p = argparse.ArgumentParser(description="Motif-Rust Stage B Compiler-in-the-Loop RLVR")
     p.add_argument("--model", required=True)
-    p.add_argument("--init-adapter", default=None, help="Optional Stage A Strandset SFT LoRA adapter")
+    p.add_argument("--init-adapter", default=None, help="Optional Stage A SFT LoRA adapter (dir, .tar.gz, or HF repo)")
     p.add_argument("--out-dir", default="runs/rlvr_rust")
-    p.add_argument("--algo", choices=["sapo", "dapo_drgrpo"], default="sapo")
+    p.add_argument("--algo", choices=["dapo_drgrpo", "sapo"], default="dapo_drgrpo")
+    p.add_argument(
+        "--reward-phase",
+        choices=["accuracy", "long2short"],
+        default="accuracy",
+        help="Two-Phase Long2Short: Phase 1 = accuracy (zero length penalty), Phase 2 = long2short",
+    )
+    p.add_argument("--no-mgpo", action="store_true", help="Disable MGPO p(q)*(1-p(q)) difficulty weighting")
     p.add_argument("--steps", type=int, default=40)
     p.add_argument("--prompts-per-step", type=int, default=2)
     p.add_argument("--group-size", type=int, default=4)
@@ -222,7 +363,11 @@ def main() -> int:
     p.add_argument("--lora-r", type=int, default=32)
     p.add_argument("--lora-alpha", type=int, default=64)
     p.add_argument("--load-in-4bit", action="store_true")
-    p.add_argument("--train-offset", type=int, default=30, help="MultiPL-E train start index (0..29 held out!)")
+    p.add_argument("--dev-offset", type=int, default=30, help="Disjoint MultiPL-E dev start (0..29 stays blind test)")
+    p.add_argument("--dev-limit", type=int, default=16)
+    p.add_argument("--train-offset", type=int, default=46, help="Disjoint MultiPL-E RLVR train start (46..155 = 110 tasks)")
+    p.add_argument("--eval-every-steps", type=int, default=20, help="Periodic dev Pass@1 checkpointing (0=off)")
+    p.add_argument("--eval-after", action="store_true", help="Run blind held-out eval on adapter_final after RLVR")
     p.add_argument("--seed", type=int, default=42)
     args = p.parse_args()
 
@@ -231,13 +376,21 @@ def main() -> int:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     token = os.environ.get("HF_TOKEN") or None
+    use_mgpo = not args.no_mgpo
+    length_penalty = args.reward_phase == "long2short"
 
-    # Zero-leakage train tasks: MultiPL-E humaneval-rs [30..155] (126 tasks)
+    # Strict 3-way zero-leakage split:
+    # [0..29] + 21 Cairn Systems = blind test; [dev_offset..dev_offset+dev_limit-1] = dev; [train_offset..155] = RL train
     train_tasks = load_multiple_e_humaneval_rs(offset=args.train_offset)
     if not train_tasks:
         raise RuntimeError("No MultiPL-E Rust training tasks loaded.")
+    dev_tasks: list[MultiPLERustTask] = []
+    if args.eval_every_steps > 0:
+        dev_tasks = load_multiple_e_humaneval_rs(offset=args.dev_offset, limit=args.dev_limit)
     print(
-        f"[rlvr] Loaded {len(train_tasks)} disjoint MultiPL-E train tasks (offset={args.train_offset}; 0..{args.train_offset-1} + 21 Cairn Systems held out).",
+        f"[rlvr] algo={args.algo} phase={args.reward_phase} mgpo={use_mgpo} | "
+        f"train={len(train_tasks)} tasks (offset={args.train_offset}), dev={len(dev_tasks)} tasks "
+        f"(offset={args.dev_offset}); blind test=[0..29] + 21 Cairn Systems.",
         flush=True,
     )
 
@@ -246,9 +399,16 @@ def main() -> int:
         tok.pad_token_id = tok.eos_token_id
 
     native_bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported(including_emulation=False)
+    is_nanbeige = "nanbeige" in args.model.lower()
+    device_map: Any = "auto" if torch.cuda.is_available() else None
+    if is_nanbeige and torch.cuda.is_available():
+        vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
+        if vram_gb >= 13.0:
+            device_map = {"": 0}
+
     kwargs: dict[str, Any] = {
         "trust_remote_code": True,
-        "device_map": "auto" if torch.cuda.is_available() else None,
+        "device_map": device_map,
         "token": token,
     }
     if args.load_in_4bit and torch.cuda.is_available():
@@ -283,9 +443,10 @@ def main() -> int:
     if args.load_in_4bit:
         model = prepare_model_for_kbit_training(model)
 
-    if args.init_adapter:
-        print(f"[rlvr] Continuing from Stage A SFT adapter: {args.init_adapter}", flush=True)
-        model = PeftModel.from_pretrained(model, args.init_adapter, is_trainable=True)
+    init_adapter_resolved = _resolve_init_adapter(args.init_adapter)
+    if init_adapter_resolved:
+        print(f"[rlvr] Continuing from Stage A SFT adapter: {init_adapter_resolved}", flush=True)
+        model = PeftModel.from_pretrained(model, init_adapter_resolved, is_trainable=True)
     else:
         peft_cfg = LoraConfig(
             r=args.lora_r,
@@ -309,6 +470,21 @@ def main() -> int:
     use_amp = dev.type == "cuda"
     amp_dtype = torch.bfloat16 if native_bf16 else torch.float16
     pad_id = tok.pad_token_id if tok.pad_token_id is not None else 0
+
+    best_dev_score: tuple[float, float] = (-1.0, -1.0)
+    best_ckpt_dir: Path | None = None
+    dev_history: list[dict[str, Any]] = []
+
+    if dev_tasks:
+        d0 = _eval_dev_greedy(model, tok, dev_tasks)
+        d0["step"] = 0
+        dev_history.append(d0)
+        best_dev_score = (d0["dev_pass_pct"], d0["dev_compile_pct"])
+        print(
+            f"[rlvr dev step 000] pass@1={d0['dev_pass_pct']:.1f}% "
+            f"comp={d0['dev_compile_pct']:.1f}% toks={d0['dev_mean_tokens']:.1f}",
+            flush=True,
+        )
 
     metrics_path = out_dir / "rlvr_metrics.jsonl"
     t0 = time.perf_counter()
@@ -351,9 +527,13 @@ def main() -> int:
                             "extracted_code": ext,
                             "use_clippy": False,
                             "total_tokens": len(r_ids_list[g_idx]),
+                            "length_penalty": length_penalty,
                         }
                     )
                 verifs = verify_batch_parallel(batch_items, max_workers=min(4, args.group_size))
+                g_rewards = [v.shaped_reward for v in verifs]
+                g_passed = [v.passed_tests for v in verifs]
+                mgpo_w = compute_mgpo_group_weight(g_passed, g_rewards) if use_mgpo else 1.0
                 groups.append(
                     RolloutGroup(
                         task_id=task.task_id,
@@ -361,9 +541,10 @@ def main() -> int:
                         resp_ids=r_ids_list,
                         old_lps=lps_list,
                         entropies=ents_list,
-                        rewards=[v.shaped_reward for v in verifs],
+                        rewards=g_rewards,
                         compiled=[v.compiled for v in verifs],
-                        passed=[v.passed_tests for v in verifs],
+                        passed=g_passed,
+                        mgpo_weight=mgpo_w,
                     )
                 )
 
@@ -374,22 +555,25 @@ def main() -> int:
             all_pass = [ok for g in groups for ok in g.passed]
             all_toks = [len(ids) for g in groups for ids in g.resp_ids]
             all_h = [h for g in groups for seq in g.entropies for h in seq]
+            mean_mgpo_w = sum(g.mgpo_weight for g in active) / max(len(active), 1) if active else 0.0
 
             rec: dict[str, Any] = {
                 "step": step,
                 "algo": args.algo,
+                "reward_phase": args.reward_phase,
                 "mean_reward": round(sum(all_r) / max(len(all_r), 1), 4),
                 "compile_rate": round(sum(all_comp) / max(len(all_comp), 1), 4),
                 "pass_rate": round(sum(all_pass) / max(len(all_pass), 1), 4),
                 "mean_tokens": round(sum(all_toks) / max(len(all_toks), 1), 1),
                 "mean_entropy": round(sum(all_h) / max(len(all_h), 1), 4),
+                "mean_mgpo_weight": round(mean_mgpo_w, 4),
                 "active_groups": len(active),
                 "skipped_groups": len(groups) - len(active),
                 "elapsed_sec": round(time.perf_counter() - t0, 1),
             }
 
             if active:
-                # Pack sequences and compute Dr.GRPO unbiased advantages (r - mean(r))
+                # Pack sequences and compute Dr.GRPO unbiased advantages weighted by MGPO w(q)
                 seqs, p_lens, r_lens, old_lp_rows, ent_rows, adv_rows = [], [], [], [], [], []
                 for g in active:
                     mean_r = sum(g.rewards) / len(g.rewards)
@@ -401,7 +585,7 @@ def main() -> int:
                         r_lens.append(len(g.resp_ids[i]))
                         old_lp_rows.append(g.old_lps[i])
                         ent_rows.append(g.entropies[i])
-                        adv_rows.append(g.rewards[i] - mean_r)
+                        adv_rows.append((g.rewards[i] - mean_r) * g.mgpo_weight)
 
                 b = len(seqs)
                 max_seq = max(len(s) for s in seqs)
@@ -479,18 +663,77 @@ def main() -> int:
             print(
                 f"[rlvr {step:03d}/{args.steps:03d}] comp={rec['compile_rate']*100:5.1f}% "
                 f"pass={rec['pass_rate']*100:5.1f}% r={rec['mean_reward']:.3f} "
-                f"toks={rec['mean_tokens']:5.1f} H={rec['mean_entropy']:.3f} "
+                f"w={rec['mean_mgpo_weight']:.2f} toks={rec['mean_tokens']:5.1f} H={rec['mean_entropy']:.3f} "
                 f"upd={rec['updated']} gnorm={rec['grad_norm']:.3f} t={rec['elapsed_sec']:.0f}s",
                 flush=True,
             )
+
+            if dev_tasks and (step % args.eval_every_steps == 0 or step == args.steps):
+                d_res = _eval_dev_greedy(model, tok, dev_tasks)
+                d_res["step"] = step
+                dev_history.append(d_res)
+                (out_dir / "rlvr_dev_history.json").write_text(json.dumps(dev_history, indent=2), encoding="utf-8")
+                step_dir = out_dir / f"adapter_step_{step:03d}"
+                model.save_pretrained(step_dir)
+                tok.save_pretrained(step_dir)
+                score = (d_res["dev_pass_pct"], d_res["dev_compile_pct"])
+                if score >= best_dev_score:
+                    best_dev_score = score
+                    best_ckpt_dir = step_dir
+                print(
+                    f"[rlvr dev step {step:03d}] pass@1={d_res['dev_pass_pct']:.1f}% "
+                    f"comp={d_res['dev_compile_pct']:.1f}% toks={d_res['dev_mean_tokens']:.1f} "
+                    f"(best={best_dev_score[0]:.1f}%)",
+                    flush=True,
+                )
+
             gc.collect()
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
 
     ckpt = out_dir / "adapter_final"
-    model.save_pretrained(ckpt)
-    tok.save_pretrained(ckpt)
+    if best_ckpt_dir is not None and best_ckpt_dir.exists():
+        if ckpt.exists():
+            shutil.rmtree(ckpt)
+        shutil.copytree(best_ckpt_dir, ckpt)
+        print(f"[select] Promoted best dev checkpoint `{best_ckpt_dir.name}` -> {ckpt}", flush=True)
+    else:
+        model.save_pretrained(ckpt)
+        tok.save_pretrained(ckpt)
     print(f"[done] Saved Motif-Rust RLVR LoRA adapter to {ckpt}", flush=True)
+
+    del model
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+    if args.eval_after:
+        eval_out = out_dir / "final_eval"
+        cmd = [
+            sys.executable,
+            str(SCRIPT_DIR / "eval_rust.py"),
+            "--models",
+            args.model,
+            "--model-alias",
+            f"{args.model.split('/')[-1]}+rlvr_{args.algo}_{args.reward_phase}",
+            "--adapter-path",
+            str(ckpt),
+            "--suite",
+            "both",
+            "--limit",
+            "30",
+            "--max-new-tokens",
+            "1024",
+            "--repair-turns",
+            "1",
+            "--out-dir",
+            str(eval_out),
+        ]
+        if args.load_in_4bit:
+            cmd.append("--load-in-4bit")
+        print("[eval-after] Running blind held-out evaluation on MultiPL-E [0..29] + 21 Cairn Systems...", flush=True)
+        subprocess.run(cmd, check=True)
+
     return 0
 
 

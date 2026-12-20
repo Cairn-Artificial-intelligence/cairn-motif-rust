@@ -158,14 +158,48 @@ def test_extract_unclosed_think_and_strandset_formatting():
     row = {
         "task_category": "code_generation",
         "crate_name": "tokio",
-        "input_data": {"title": "Sum slice", "description": "Sum all i64 values.", "code_context": ""},
+        # Matches real Strandset-Rust-v1 format: Python-literal single-quoted string for input_data!
+        "input_data": (
+            "{'title': 'Sum slice', 'description': 'Sum all i64 values.', "
+            "'function_signature': 'pub fn sum(xs: &[i64]) -> i64', 'code_context': ''}"
+        ),
         "output_data": '{"code": "pub fn sum(xs: &[i64]) -> i64 { xs.iter().sum() }"}',
     }
     pair = format_strandset_example(row)
     assert pair is not None
     assert "Sum slice" in pair[0]
+    assert "pub fn sum(xs: &[i64]) -> i64" in pair[0]
     assert "xs.iter().sum()" in pair[1]
+
+    # Refactoring with rationale + safe_only filter drops unsafe code
+    ref_row = {
+        "task_category": "code_optimization",
+        "crate_name": "std",
+        "input_data": "{'code_before': 'let mut s = String::new(); s.push_str(a); s.push_str(b);'}",
+        "output_data": '{"rationale": "Preallocate capacity.", "code_after": "let mut s = String::with_capacity(a.len() + b.len());"}',
+    }
+    ref_pair = format_strandset_example(ref_row)
+    assert ref_pair is not None
+    assert "Preallocate capacity." in ref_pair[1]
+
+    unsafe_row = {
+        "task_category": "code_review",
+        "crate_name": "std",
+        "input_data": "{'code_before': 'x'}",
+        "output_data": '{"code_after": "unsafe { foo() }", "review_comment": "raw"}',
+    }
+    assert format_strandset_example(unsafe_row, safe_only=True) is None
     assert format_strandset_example({"task_category": "comment_generation", "input_data": {}, "output_data": "{}"}) is None
+
+    # Two-Phase Long2Short reward check: Phase 1 (length_penalty=False) never penalizes long passing code
+    assert compute_shaped_rust_reward(
+        compiled=True, passed_tests=True, clippy_clean=True, anti_cheat_clean=True,
+        total_tokens=950, target_tokens=450, length_penalty=False,
+    ) == pytest.approx(1.0)
+    assert compute_shaped_rust_reward(
+        compiled=True, passed_tests=True, clippy_clean=True, anti_cheat_clean=True,
+        total_tokens=950, target_tokens=450, length_penalty=True,
+    ) < 0.95
 
 
 def test_rlvr_sapo_dapo_loss_and_8020_mask():
@@ -200,3 +234,37 @@ def test_rlvr_sapo_dapo_loss_and_8020_mask():
     loss_dapo, _ = mod.compute_sapo_or_dapo_loss(lp2, old_lp, adv, he_mask, algo="dapo_drgrpo")
     loss_dapo.backward()
     assert lp2.grad is not None and torch.isfinite(lp2.grad).all()
+
+    # MGPO weighting peaks at p(q)=0.5 -> 1.0, drops at extremes with min_weight floor
+    assert mod.compute_mgpo_group_weight([True, True, False, False], [1.0, 1.0, 0.0, 0.0]) == pytest.approx(1.0)
+    assert mod.compute_mgpo_group_weight([True, False, False, False], [1.0, 0.0, 0.0, 0.0]) == pytest.approx(0.75)
+    assert mod.compute_mgpo_group_weight([False, False, False, False], [0.25, 0.0, 0.0, 0.0]) == pytest.approx(0.25)
+
+
+def test_sft_lora_checkpoint_averaging(tmp_path):
+    import importlib.util
+    import sys
+    from pathlib import Path
+    import torch
+
+    sft_path = Path(__file__).resolve().parent.parent / "scripts" / "train_sft_strandset.py"
+    spec = importlib.util.spec_from_file_location("train_sft_strandset", sft_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["train_sft_strandset"] = mod
+    spec.loader.exec_module(mod)
+
+    c1 = tmp_path / "c1"
+    c2 = tmp_path / "c2"
+    out = tmp_path / "merged"
+    c1.mkdir()
+    c2.mkdir()
+    (c1 / "adapter_config.json").write_text('{"r": 32}', encoding="utf-8")
+    (c2 / "adapter_config.json").write_text('{"r": 32}', encoding="utf-8")
+    torch.save({"lora_A": torch.tensor([1.0, 3.0])}, c1 / "adapter_model.bin")
+    torch.save({"lora_A": torch.tensor([5.0, 7.0])}, c2 / "adapter_model.bin")
+
+    mod.average_lora_checkpoints([c1, c2], out)
+    merged = torch.load(out / "adapter_model.bin", map_location="cpu", weights_only=True)
+    assert torch.allclose(merged["lora_A"], torch.tensor([3.0, 5.0]))
+    assert (out / "adapter_config.json").exists()

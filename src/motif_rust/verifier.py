@@ -282,15 +282,16 @@ def compute_shaped_rust_reward(
     anti_cheat_clean: bool,
     total_tokens: int = 0,
     target_tokens: int = 450,
+    length_penalty: bool = True,
 ) -> float:
     """Compute dense, unhackable RLVR reward in [0.0, 1.0].
 
-    Reward tiers:
-    - 0.00 : anti-cheat violation or compile error
-    - 0.25 : compiles cleanly (borrow-checker + type system satisfied)
-    - 0.35 : compiles cleanly + zero rustc/clippy warnings
-    - 0.90 : compiles + warning-free + passes all unit & stress tests
-    - 1.00 : all of the above + concise token budget (penalizes runaway overthinking)
+    Two-Phase Long2Short support:
+    - Phase 1 (`length_penalty=False`, accuracy-first):
+      0.00 anti-cheat/compile fail | 0.25 compile | +0.10 clippy-clean | +0.65 pass tests (= 1.00)
+      Zero premature length compression (prevents hard-task regression observed in CAIRN-TR-2026-02).
+    - Phase 2 (`length_penalty=True`, long2short):
+      0.00 fail | 0.25 compile | +0.10 clippy-clean | +0.55 pass tests | +0.10 concise bonus ONLY on pass.
     """
     if not anti_cheat_clean or not compiled:
         return 0.0
@@ -298,12 +299,15 @@ def compute_shaped_rust_reward(
     if clippy_clean:
         reward += 0.10
     if passed_tests:
-        reward += 0.55
-        if total_tokens <= 0 or total_tokens <= target_tokens:
-            reward += 0.10
+        if not length_penalty:
+            reward += 0.65
         else:
-            over = min(1.0, (total_tokens - target_tokens) / max(target_tokens, 1))
-            reward += 0.10 * (1.0 - 0.8 * over)
+            reward += 0.55
+            if total_tokens <= 0 or total_tokens <= target_tokens:
+                reward += 0.10
+            else:
+                over = min(1.0, (total_tokens - target_tokens) / max(target_tokens, 1))
+                reward += 0.10 * (1.0 - 0.8 * over)
     return round(min(1.0, max(0.0, reward)), 4)
 
 
@@ -318,6 +322,7 @@ def verify_rust_source(
     run_timeout_s: float = 5.0,
     total_tokens: int = 0,
     target_tokens: int = 450,
+    length_penalty: bool = True,
 ) -> RustVerificationResult:
     """Compile and execute a complete Rust source file with `clippy-driver`/`rustc`."""
     if not extracted_code.strip():
@@ -452,6 +457,7 @@ def verify_rust_source(
                     anti_cheat_clean=True,
                     total_tokens=total_tokens,
                     target_tokens=target_tokens,
+                    length_penalty=length_penalty,
                 ),
                 extracted_code=extracted_code,
             )
@@ -465,6 +471,7 @@ def verify_rust_source(
             anti_cheat_clean=True,
             total_tokens=total_tokens,
             target_tokens=target_tokens,
+            length_penalty=length_penalty,
         )
         return RustVerificationResult(
             task_id=task_id,

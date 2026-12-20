@@ -1,18 +1,27 @@
 #!/usr/bin/env python3
 """Stage A — Curated Streaming SFT on Fortytwo-Network/Strandset-Rust-v1 (Apache 2.0).
 
-Trains LoRA adapters (`r=32, alpha=64, target_modules="all-linear"`) strictly on high-signal
-Rust engineering tasks (`code_generation`, `bug_detection`, `code_review`, `code_refactoring`,
+Trains LoRA adapters (`r=32, alpha=64, target_modules="all-linear"`) strictly on high-signal,
+safe Rust engineering tasks (`code_generation`, `bug_detection`, `code_review`, `code_refactoring`,
 `code_optimization`), masking prompt tokens so loss computes ONLY on the Rust assistant response.
-Engineered for single T4 (15 GB) or Kaggle 2xT4 (32 GB) with FP32 master LoRA weights.
+
+Implements Late-2026 <=5B post-training best practices:
+- Broad high-signal SFT (thousands of verified examples, never <1k LIMO/s1K collapse)
+- Zero-leakage periodic Dev Pass@1 evaluation on MultiPL-E [30..45] (keeping [0..29] + 21 Cairn
+  Systems 100% blind held-out)
+- Pass@K checkpoint selection & Top-K LoRA weight averaging (VibeThinker-3B lesson) instead of val_loss
+- Multi-EOS & FP32 master LoRA stability on single T4 (15 GB) or Kaggle 2xT4 (29 GB)
 """
 
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import math
 import os
+import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -26,7 +35,32 @@ SRC_DIR = SCRIPT_DIR.parent / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from motif_rust.datasets import stream_strandset_sft_pairs  # noqa: E402
+from motif_rust.datasets import (  # noqa: E402
+    MultiPLERustTask,
+    load_multiple_e_humaneval_rs,
+    stream_strandset_sft_pairs,
+)
+from motif_rust.verifier import stitch_multiple_e_rust, verify_rust_source  # noqa: E402
+
+DEV_SYSTEM_PROMPT = (
+    "You are Motif-Rust, an expert Rust systems programmer. Write clean, idiomatic, safe Rust 2021 "
+    "code using only the standard library (no `unsafe`, no `fn main()`). Output your final code inside "
+    "a single ```rust code block."
+)
+
+
+def collect_eos_ids(tokenizer: Any, model: Any = None) -> set[int]:
+    eos_ids: set[int] = set()
+    candidates = [getattr(tokenizer, "eos_token_id", None)]
+    if model is not None:
+        candidates.append(getattr(getattr(model, "generation_config", None), "eos_token_id", None))
+        candidates.append(getattr(getattr(model, "config", None), "eos_token_id", None))
+    for c in candidates:
+        if isinstance(c, int):
+            eos_ids.add(c)
+        elif isinstance(c, (list, tuple, set)):
+            eos_ids.update(int(x) for x in c if x is not None)
+    return eos_ids
 
 
 def encode_sft_sample(tokenizer: Any, item: dict[str, str], max_seq_len: int) -> tuple[list[int], list[int]] | None:
@@ -47,16 +81,152 @@ def encode_sft_sample(tokenizer: Any, item: dict[str, str], max_seq_len: int) ->
         full_text = tokenizer.apply_chat_template(full_msgs, tokenize=False, add_generation_prompt=False)
 
     p_ids = tokenizer.encode(prompt_text, add_special_tokens=False)
-    f_ids = tokenizer.encode(full_text, add_special_tokens=False)
-    if len(f_ids) <= len(p_ids) + 8 or len(f_ids) > max_seq_len:
+    if full_text.startswith(prompt_text):
+        r_ids = tokenizer.encode(full_text[len(prompt_text) :], add_special_tokens=False)
+        f_ids = p_ids + r_ids
+        prompt_len = len(p_ids)
+    else:
+        f_ids = tokenizer.encode(full_text, add_special_tokens=False)
+        prompt_len = 0
+        while prompt_len < len(p_ids) and prompt_len < len(f_ids) and p_ids[prompt_len] == f_ids[prompt_len]:
+            prompt_len += 1
+
+    if len(f_ids) <= prompt_len + 8 or len(f_ids) > max_seq_len:
         return None
-    labels = [-100] * len(p_ids) + f_ids[len(p_ids) :]
+    labels = [-100] * prompt_len + f_ids[prompt_len:]
     return f_ids, labels
+
+
+def average_lora_checkpoints(ckpt_dirs: list[Path], out_dir: Path) -> Path:
+    """Average LoRA adapter weights equally across top-K Pass@1 checkpoints (VibeThinker recipe)."""
+    import torch
+
+    if not ckpt_dirs:
+        raise ValueError("ckpt_dirs must be non-empty.")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # Copy metadata & tokenizer files from the highest-ranked checkpoint
+    best_src = ckpt_dirs[0]
+    for f in best_src.iterdir():
+        if f.is_file() and f.name not in {"adapter_model.safetensors", "adapter_model.bin"}:
+            shutil.copy2(f, out_dir / f.name)
+
+    use_safetensors = (best_src / "adapter_model.safetensors").exists()
+    state_dicts: list[dict[str, Any]] = []
+    if use_safetensors:
+        from safetensors.torch import load_file, save_file
+
+        for d in ckpt_dirs:
+            state_dicts.append(load_file(str(d / "adapter_model.safetensors")))
+        merged = {}
+        for k in state_dicts[0]:
+            stacked = torch.stack([sd[k].float() for sd in state_dicts], dim=0).mean(dim=0)
+            merged[k] = stacked.to(state_dicts[0][k].dtype)
+        save_file(merged, str(out_dir / "adapter_model.safetensors"))
+    else:
+        for d in ckpt_dirs:
+            state_dicts.append(torch.load(d / "adapter_model.bin", map_location="cpu", weights_only=True))
+        merged = {}
+        for k in state_dicts[0]:
+            stacked = torch.stack([sd[k].float() for sd in state_dicts], dim=0).mean(dim=0)
+            merged[k] = stacked.to(state_dicts[0][k].dtype)
+        torch.save(merged, out_dir / "adapter_model.bin")
+    return out_dir
+
+
+def evaluate_dev_pass_at_1(
+    model: Any,
+    tokenizer: Any,
+    dev_tasks: list[MultiPLERustTask],
+    *,
+    max_new_tokens: int = 512,
+) -> dict[str, float]:
+    """Run fast greedy Pass@1 verification on the disjoint dev split (e.g. MultiPL-E [30..45])."""
+    import torch
+
+    was_training = model.training
+    prev_cache = getattr(getattr(model, "config", None), "use_cache", None)
+    model.eval()
+    if hasattr(model, "config"):
+        model.config.use_cache = True
+
+    dev = next(model.parameters()).device
+    eos_ids = collect_eos_ids(tokenizer, model)
+    pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else (tokenizer.eos_token_id or 0)
+
+    n_comp = 0
+    n_pass = 0
+    tot_toks = 0
+    t0 = time.perf_counter()
+
+    for task in dev_tasks:
+        msgs = [
+            {"role": "system", "content": DEV_SYSTEM_PROMPT},
+            {"role": "user", "content": task.format_instruct_prompt()},
+        ]
+        try:
+            prompt_str = tokenizer.apply_chat_template(
+                msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False
+            )
+        except TypeError:
+            prompt_str = tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+
+        enc = tokenizer(prompt_str, return_tensors="pt", add_special_tokens=False)
+        inp = enc["input_ids"].to(dev)
+        attn = enc.get("attention_mask")
+        if attn is not None:
+            attn = attn.to(dev)
+
+        gen_kw: dict[str, Any] = {
+            "input_ids": inp,
+            "max_new_tokens": max_new_tokens,
+            "do_sample": False,
+            "pad_token_id": pad_id,
+            "use_cache": True,
+        }
+        if attn is not None:
+            gen_kw["attention_mask"] = attn
+        with torch.no_grad():
+            out = model.generate(**gen_kw)
+        gen_ids = out[0, inp.shape[1] :].detach().cpu().tolist()
+        if eos_ids:
+            for idx, tid in enumerate(gen_ids):
+                if tid in eos_ids:
+                    gen_ids = gen_ids[:idx]
+                    break
+        tot_toks += len(gen_ids)
+        raw = tokenizer.decode(gen_ids, skip_special_tokens=True)
+        full_src, ext = stitch_multiple_e_rust(task.prompt, raw, task.tests)
+        ver = verify_rust_source(
+            task_id=task.task_id,
+            full_source=full_src,
+            extracted_code=ext,
+            use_clippy=False,
+            total_tokens=len(gen_ids),
+            length_penalty=False,
+        )
+        n_comp += int(ver.compiled)
+        n_pass += int(ver.passed_tests)
+
+    if hasattr(model, "config") and prev_cache is not None:
+        model.config.use_cache = prev_cache
+    if was_training:
+        model.train()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+    n = max(len(dev_tasks), 1)
+    return {
+        "dev_n": len(dev_tasks),
+        "dev_compile_pct": round(100.0 * n_comp / n, 2),
+        "dev_pass_pct": round(100.0 * n_pass / n, 2),
+        "dev_mean_tokens": round(tot_toks / n, 1),
+        "dev_eval_sec": round(time.perf_counter() - t0, 1),
+    }
 
 
 def main() -> int:
     import torch
-    from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+    from peft import LoraConfig, PeftModel, get_peft_model, prepare_model_for_kbit_training
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     p = argparse.ArgumentParser(description="Motif-Rust Stage A SFT on Strandset-Rust-v1")
@@ -66,9 +236,14 @@ def main() -> int:
     p.add_argument("--max-samples", type=int, default=4000)
     p.add_argument("--max-seq-len", type=int, default=1536)
     p.add_argument("--grad-accum", type=int, default=8)
-    p.add_argument("--lr", type=float, default=2e-4)
+    p.add_argument("--lr", type=float, default=1.5e-4)
     p.add_argument("--lora-r", type=int, default=32)
     p.add_argument("--lora-alpha", type=int, default=64)
+    p.add_argument("--eval-every-steps", type=int, default=100, help="Dev Pass@1 checkpoint interval (0=off)")
+    p.add_argument("--dev-offset", type=int, default=30, help="Disjoint MultiPL-E dev offset (0..29 stays blind test)")
+    p.add_argument("--dev-limit", type=int, default=16)
+    p.add_argument("--merge-top-k", type=int, default=2, help="Average top-K Pass@1 LoRA checkpoints (>=2)")
+    p.add_argument("--eval-after", action="store_true", help="Run full blind eval on adapter_final after SFT")
     p.add_argument("--load-in-4bit", action="store_true")
     p.add_argument("--seed", type=int, default=42)
     args = p.parse_args()
@@ -78,14 +253,30 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     token = os.environ.get("HF_TOKEN") or None
 
+    dev_tasks: list[MultiPLERustTask] = []
+    if args.eval_every_steps > 0:
+        dev_tasks = load_multiple_e_humaneval_rs(offset=args.dev_offset, limit=args.dev_limit)
+        print(
+            f"[sft] Loaded {len(dev_tasks)} disjoint dev tasks (MultiPL-E [{args.dev_offset}..{args.dev_offset + len(dev_tasks) - 1}]); "
+            "MultiPL-E [0..29] + 21 Cairn Systems remain 100% blind held-out.",
+            flush=True,
+        )
+
     tok = AutoTokenizer.from_pretrained(args.model, trust_remote_code=True, token=token)
     if tok.pad_token_id is None and tok.eos_token_id is not None:
         tok.pad_token_id = tok.eos_token_id
 
     native_bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported(including_emulation=False)
+    is_nanbeige = "nanbeige" in args.model.lower()
+    device_map: Any = "auto" if torch.cuda.is_available() else None
+    if is_nanbeige and torch.cuda.is_available():
+        vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
+        if vram_gb >= 13.0:
+            device_map = {"": 0}
+
     kwargs: dict[str, Any] = {
         "trust_remote_code": True,
-        "device_map": "auto" if torch.cuda.is_available() else None,
+        "device_map": device_map,
         "token": token,
     }
     if args.load_in_4bit and torch.cuda.is_available():
@@ -101,24 +292,24 @@ def main() -> int:
         kwargs["dtype"] = torch.bfloat16 if native_bf16 else torch.float16
 
     try:
-        model = AutoModelForCausalLM.from_pretrained(args.model, **kwargs)
+        base_model = AutoModelForCausalLM.from_pretrained(args.model, **kwargs)
     except TypeError:
         if "dtype" in kwargs:
             kwargs["torch_dtype"] = kwargs.pop("dtype")
-        model = AutoModelForCausalLM.from_pretrained(args.model, **kwargs)
+        base_model = AutoModelForCausalLM.from_pretrained(args.model, **kwargs)
 
-    if hasattr(model, "gradient_checkpointing_enable"):
+    if hasattr(base_model, "gradient_checkpointing_enable"):
         try:
-            model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+            base_model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
         except TypeError:
-            model.gradient_checkpointing_enable()
-        if hasattr(model, "enable_input_require_grads"):
-            model.enable_input_require_grads()
-        if hasattr(model, "config"):
-            model.config.use_cache = False
+            base_model.gradient_checkpointing_enable()
+        if hasattr(base_model, "enable_input_require_grads"):
+            base_model.enable_input_require_grads()
+        if hasattr(base_model, "config"):
+            base_model.config.use_cache = False
 
     if args.load_in_4bit:
-        model = prepare_model_for_kbit_training(model)
+        base_model = prepare_model_for_kbit_training(base_model)
 
     peft_cfg = LoraConfig(
         r=args.lora_r,
@@ -128,7 +319,7 @@ def main() -> int:
         task_type="CAUSAL_LM",
         target_modules="all-linear",
     )
-    model = get_peft_model(model, peft_cfg)
+    model = get_peft_model(base_model, peft_cfg)
     trainable = []
     for param in model.parameters():
         if param.requires_grad:
@@ -150,6 +341,20 @@ def main() -> int:
     use_amp = dev.type == "cuda"
     amp_dtype = torch.bfloat16 if native_bf16 else torch.float16
 
+    eval_history: list[dict[str, Any]] = []
+    saved_ckpts: list[tuple[float, float, int, Path]] = []
+
+    if dev_tasks:
+        base_dev = evaluate_dev_pass_at_1(model, tok, dev_tasks)
+        base_dev["step"] = 0
+        eval_history.append(base_dev)
+        print(
+            f"[dev step 0000] pass@1={base_dev['dev_pass_pct']:.1f}% "
+            f"comp={base_dev['dev_compile_pct']:.1f}% toks={base_dev['dev_mean_tokens']:.1f} "
+            f"({base_dev['dev_eval_sec']:.1f}s)",
+            flush=True,
+        )
+
     stream = stream_strandset_sft_pairs(max_samples=args.max_samples, seed=args.seed)
     metrics_path = out_dir / "sft_metrics.jsonl"
     model.train()
@@ -157,6 +362,7 @@ def main() -> int:
     step = 0
     micro = 0
     acc_loss = 0.0
+    seen_samples = 0
     opt.zero_grad(set_to_none=True)
 
     with open(metrics_path, "w", encoding="utf-8") as mf:
@@ -164,6 +370,7 @@ def main() -> int:
             enc = encode_sft_sample(tok, item, args.max_seq_len)
             if enc is None:
                 continue
+            seen_samples += 1
             ids, labels = enc
             inp = torch.tensor([ids], dtype=torch.long, device=dev)
             lbl = torch.tensor([labels], dtype=torch.long, device=dev)
@@ -188,6 +395,7 @@ def main() -> int:
                 opt.zero_grad(set_to_none=True)
                 rec = {
                     "step": step,
+                    "samples_seen": seen_samples,
                     "loss": round(acc_loss, 4),
                     "lr": round(cur_lr, 7),
                     "grad_norm": round(gnorm, 4),
@@ -198,18 +406,129 @@ def main() -> int:
                 if step == 1 or step % 10 == 0 or step == args.max_steps:
                     print(
                         f"[sft {step:04d}/{args.max_steps:04d}] loss={rec['loss']:.4f} "
-                        f"lr={rec['lr']:.2e} gnorm={rec['grad_norm']:.3f} t={rec['elapsed_sec']:.1f}s",
+                        f"lr={rec['lr']:.2e} gnorm={rec['grad_norm']:.3f} samples={seen_samples} t={rec['elapsed_sec']:.1f}s",
                         flush=True,
                     )
                 acc_loss = 0.0
                 micro = 0
+
+                should_eval = dev_tasks and (
+                    (args.eval_every_steps > 0 and step % args.eval_every_steps == 0) or step == args.max_steps
+                )
+                if should_eval:
+                    step_ckpt = out_dir / f"adapter_step_{step:04d}"
+                    model.save_pretrained(step_ckpt)
+                    tok.save_pretrained(step_ckpt)
+                    dev_res = evaluate_dev_pass_at_1(model, tok, dev_tasks)
+                    dev_res["step"] = step
+                    dev_res["checkpoint"] = step_ckpt.name
+                    eval_history.append(dev_res)
+                    saved_ckpts.append((dev_res["dev_pass_pct"], dev_res["dev_compile_pct"], step, step_ckpt))
+                    (out_dir / "sft_eval_history.json").write_text(
+                        json.dumps(eval_history, indent=2), encoding="utf-8"
+                    )
+                    print(
+                        f"[dev step {step:04d}] pass@1={dev_res['dev_pass_pct']:.1f}% "
+                        f"comp={dev_res['dev_compile_pct']:.1f}% toks={dev_res['dev_mean_tokens']:.1f} "
+                        f"({dev_res['dev_eval_sec']:.1f}s)",
+                        flush=True,
+                    )
+
                 if step >= args.max_steps:
                     break
 
-    ckpt = out_dir / "adapter_final"
-    model.save_pretrained(ckpt)
-    tok.save_pretrained(ckpt)
-    print(f"[done] Saved Motif-Rust SFT LoRA adapter to {ckpt}", flush=True)
+    if step == 0:
+        raise RuntimeError(f"SFT completed 0 optimizer steps (seen_samples={seen_samples})! Check dataset stream.")
+
+    final_ckpt = out_dir / "adapter_final"
+    if saved_ckpts:
+        saved_ckpts.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+        winner_pass, winner_comp, winner_step, winner_dir = saved_ckpts[0]
+        print(
+            f"[select] Best single SFT checkpoint: {winner_dir.name} "
+            f"(dev_pass@1={winner_pass:.1f}%, dev_comp={winner_comp:.1f}%)",
+            flush=True,
+        )
+        chosen_dir = winner_dir
+
+        if args.merge_top_k >= 2 and len(saved_ckpts) >= 2:
+            top_dirs = [c[3] for c in saved_ckpts[: args.merge_top_k]]
+            merged_dir = out_dir / f"adapter_merged_top{len(top_dirs)}"
+            average_lora_checkpoints(top_dirs, merged_dir)
+            print(f"[merge] Averaged top-{len(top_dirs)} Pass@1 LoRA checkpoints -> {merged_dir.name}", flush=True)
+            # Re-evaluate merged LoRA on the same dev slice
+            del model
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            merged_model = PeftModel.from_pretrained(base_model, str(merged_dir))
+            merged_dev = evaluate_dev_pass_at_1(merged_model, tok, dev_tasks)
+            merged_dev["step"] = -1
+            merged_dev["checkpoint"] = merged_dir.name
+            eval_history.append(merged_dev)
+            (out_dir / "sft_eval_history.json").write_text(json.dumps(eval_history, indent=2), encoding="utf-8")
+            print(
+                f"[dev merged] pass@1={merged_dev['dev_pass_pct']:.1f}% "
+                f"comp={merged_dev['dev_compile_pct']:.1f}% toks={merged_dev['dev_mean_tokens']:.1f}",
+                flush=True,
+            )
+            if (merged_dev["dev_pass_pct"], merged_dev["dev_compile_pct"]) >= (winner_pass, winner_comp):
+                print("[select] Merged top-K LoRA matched/beat best single checkpoint -> selecting merged!", flush=True)
+                chosen_dir = merged_dir
+            del merged_model
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+        if final_ckpt.exists():
+            shutil.rmtree(final_ckpt)
+        shutil.copytree(chosen_dir, final_ckpt)
+        (out_dir / "selected_checkpoint.json").write_text(
+            json.dumps({"selected": chosen_dir.name, "history": eval_history}, indent=2),
+            encoding="utf-8",
+        )
+    else:
+        model.save_pretrained(final_ckpt)
+        tok.save_pretrained(final_ckpt)
+
+    print(f"[done] Final Motif-Rust SFT LoRA adapter ready at {final_ckpt}", flush=True)
+
+    # Free training memory before optional blind final evaluation
+    try:
+        del base_model
+    except Exception:
+        pass
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+    if args.eval_after:
+        eval_out = out_dir / "final_eval"
+        cmd = [
+            sys.executable,
+            str(SCRIPT_DIR / "eval_rust.py"),
+            "--models",
+            args.model,
+            "--model-alias",
+            f"{args.model.split('/')[-1]}+sft_strandset",
+            "--adapter-path",
+            str(final_ckpt),
+            "--suite",
+            "both",
+            "--limit",
+            "30",
+            "--max-new-tokens",
+            "1024",
+            "--repair-turns",
+            "1",
+            "--out-dir",
+            str(eval_out),
+        ]
+        if args.load_in_4bit:
+            cmd.append("--load-in-4bit")
+        print("[eval-after] Running blind held-out evaluation on MultiPL-E [0..29] + 21 Cairn Systems...", flush=True)
+        subprocess.run(cmd, check=True)
+
     return 0
 
 

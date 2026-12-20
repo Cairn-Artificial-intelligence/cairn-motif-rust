@@ -349,6 +349,7 @@ def run_on_kaggle(
     accelerator: str,
     owner: str | None = None,
     wait: bool = False,
+    kernel_sources: list[str] | None = None,
 ) -> int:
     user = _detect_kaggle_user(owner)
     slug = _slugify(job_name)
@@ -370,7 +371,7 @@ def run_on_kaggle(
         "machine_shape": None if accelerator.lower() == "none" else accelerator,
         "dataset_sources": [],
         "competition_sources": [],
-        "kernel_sources": [],
+        "kernel_sources": list(kernel_sources or []),
         "model_sources": [],
     }
     (stage_dir / "kernel-metadata.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
@@ -419,6 +420,7 @@ def main() -> int:
     p.add_argument("--repo-url", default=REPO_URL)
     p.add_argument("--branch", default="main")
     p.add_argument("--job-name", default="motif-rust-eval")
+    p.add_argument("--kaggle-kernel-source", action="append", default=[], help="Mount prior Kaggle kernel output")
     p.add_argument("--poll-interval", type=int, default=25)
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -429,19 +431,30 @@ def main() -> int:
     pe.add_argument("--max-new-tokens", type=int, default=1024)
     pe.add_argument("--limit", type=int, default=None)
     pe.add_argument("--repair-turns", type=int, default=0)
+    pe.add_argument("--adapter-path", default=None)
     pe.add_argument("--load-in-4bit", action="store_true")
 
     ps = sub.add_parser("sft", help="Run Stage A Strandset-Rust-v1 SFT")
     ps.add_argument("--model", required=True)
     ps.add_argument("--max-steps", type=int, default=300)
     ps.add_argument("--max-samples", type=int, default=4000)
+    ps.add_argument("--grad-accum", type=int, default=8)
+    ps.add_argument("--lr", type=float, default=1.5e-4)
+    ps.add_argument("--eval-every-steps", type=int, default=100)
+    ps.add_argument("--merge-top-k", type=int, default=2)
+    ps.add_argument("--eval-after", action="store_true")
     ps.add_argument("--load-in-4bit", action="store_true")
 
     pr = sub.add_parser("rlvr", help="Run Stage B Compiler-in-the-Loop RLVR")
     pr.add_argument("--model", required=True)
-    pr.add_argument("--algo", choices=["sapo", "dapo_drgrpo"], default="sapo")
+    pr.add_argument("--init-adapter", default=None)
+    pr.add_argument("--algo", choices=["dapo_drgrpo", "sapo"], default="dapo_drgrpo")
+    pr.add_argument("--reward-phase", choices=["accuracy", "long2short"], default="accuracy")
+    pr.add_argument("--no-mgpo", action="store_true")
     pr.add_argument("--steps", type=int, default=40)
     pr.add_argument("--group-size", type=int, default=4)
+    pr.add_argument("--eval-every-steps", type=int, default=20)
+    pr.add_argument("--eval-after", action="store_true")
     pr.add_argument("--load-in-4bit", action="store_true")
 
     args = p.parse_args()
@@ -466,6 +479,8 @@ def main() -> int:
         ]
         if args.limit is not None:
             inner.extend(["--limit", str(args.limit)])
+        if args.adapter_path:
+            inner.extend(["--adapter-path", args.adapter_path])
         if args.load_in_4bit:
             inner.append("--load-in-4bit")
     elif args.cmd == "sft":
@@ -478,9 +493,19 @@ def main() -> int:
             str(args.max_steps),
             "--max-samples",
             str(args.max_samples),
+            "--grad-accum",
+            str(args.grad_accum),
+            "--lr",
+            str(args.lr),
+            "--eval-every-steps",
+            str(args.eval_every_steps),
+            "--merge-top-k",
+            str(args.merge_top_k),
             "--out-dir",
             out_remote,
         ]
+        if args.eval_after:
+            inner.append("--eval-after")
         if args.load_in_4bit:
             inner.append("--load-in-4bit")
     else:
@@ -491,13 +516,23 @@ def main() -> int:
             args.model,
             "--algo",
             args.algo,
+            "--reward-phase",
+            args.reward_phase,
             "--steps",
             str(args.steps),
             "--group-size",
             str(args.group_size),
+            "--eval-every-steps",
+            str(args.eval_every_steps),
             "--out-dir",
             out_remote,
         ]
+        if args.init_adapter:
+            inner.extend(["--init-adapter", args.init_adapter])
+        if args.no_mgpo:
+            inner.append("--no-mgpo")
+        if args.eval_after:
+            inner.append("--eval-after")
         if args.load_in_4bit:
             inner.append("--load-in-4bit")
 
@@ -523,6 +558,7 @@ def main() -> int:
         accelerator=args.accelerator,
         owner=args.owner,
         wait=args.wait,
+        kernel_sources=args.kaggle_kernel_source,
     )
 
 

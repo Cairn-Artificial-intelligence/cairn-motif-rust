@@ -7,10 +7,38 @@ Supports:
 
 from __future__ import annotations
 
+import ast
 import json
+import re
 import urllib.request
 from dataclasses import dataclass
 from typing import Any, Iterator
+
+_UNSAFE_RE = re.compile(r"\bunsafe\s*(?:\{|fn\b|impl\b)")
+
+
+def _parse_structured_field(raw: Any) -> dict[str, Any] | None:
+    """Parse JSON or Python-literal dict strings (Strandset-Rust-v1 stores `input_data` as Python repr)."""
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s:
+        return None
+    try:
+        parsed = json.loads(s)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
+    try:
+        parsed = ast.literal_eval(s)
+        if isinstance(parsed, dict):
+            return parsed
+    except (ValueError, SyntaxError):
+        pass
+    return None
 
 HIGH_SIGNAL_STRANDSET_CATEGORIES = frozenset(
     {
@@ -88,37 +116,25 @@ def load_multiple_e_humaneval_rs(
     return out
 
 
-def format_strandset_example(row: dict[str, Any]) -> tuple[str, str] | None:
+def format_strandset_example(
+    row: dict[str, Any],
+    *,
+    safe_only: bool = True,
+) -> tuple[str, str] | None:
     """Convert a high-signal `Fortytwo-Network/Strandset-Rust-v1` row into `(user_prompt, assistant_response)`.
 
-    Filters out low-signal commenting/naming rows and parses structured JSON `input_data` / `output_data`.
+    Filters out low-signal commenting/naming rows, parses both Python-literal (`input_data`) and
+    JSON (`output_data`) fields, includes `function_signature` and `rationale`, and optionally drops
+    samples containing `unsafe` blocks so SFT reinforces strictly safe idiomatic Rust.
     """
     cat = str(row.get("task_category") or "")
     if cat not in HIGH_SIGNAL_STRANDSET_CATEGORIES:
         return None
 
-    raw_in = row.get("input_data")
-    raw_out = row.get("output_data")
     crate = str(row.get("crate_name") or "std")
-
-    if isinstance(raw_in, str):
-        try:
-            in_obj = json.loads(raw_in)
-        except json.JSONDecodeError:
-            in_obj = {"text": raw_in}
-    elif isinstance(raw_in, dict):
-        in_obj = raw_in
-    else:
-        return None
-
-    if isinstance(raw_out, str):
-        try:
-            out_obj = json.loads(raw_out)
-        except json.JSONDecodeError:
-            out_obj = {"code": raw_out}
-    elif isinstance(raw_out, dict):
-        out_obj = raw_out
-    else:
+    in_obj = _parse_structured_field(row.get("input_data"))
+    out_obj = _parse_structured_field(row.get("output_data"))
+    if in_obj is None or out_obj is None:
         return None
 
     ctx = str(in_obj.get("code_context") or "").strip()
@@ -127,18 +143,24 @@ def format_strandset_example(row: dict[str, Any]) -> tuple[str, str] | None:
     if cat == "code_generation":
         title = str(in_obj.get("title") or "Implement Rust function").strip()
         desc = str(in_obj.get("description") or "").strip()
+        sig = str(in_obj.get("function_signature") or "").strip()
         code = str(out_obj.get("code") or "").strip()
         if not desc or not code:
             return None
-        user = f"Task: {title}\n\n{desc}{ctx_block}\n\nWrite idiomatic, safe Rust code."
+        if safe_only and _UNSAFE_RE.search(code):
+            return None
+        sig_block = f"\n\nRequired signature:\n```rust\n{sig}\n```" if sig else ""
+        user = f"Task: {title}\n\n{desc}{sig_block}{ctx_block}\n\nWrite idiomatic, safe Rust code."
         assistant = f"```rust\n{code}\n```"
         return user, assistant
 
     if cat == "bug_detection":
         buggy = str(in_obj.get("buggy_code") or "").strip()
         fixed = str(out_obj.get("fixed_code") or "").strip()
-        expl = str(out_obj.get("bug_description") or "").strip()
+        expl = str(out_obj.get("bug_description") or out_obj.get("rationale") or "").strip()
         if not buggy or not fixed:
+            return None
+        if safe_only and _UNSAFE_RE.search(fixed):
             return None
         user = f"Find and fix the bug in this Rust snippet:\n```rust\n{buggy}\n```{ctx_block}"
         assistant = f"{expl}\n\n```rust\n{fixed}\n```" if expl else f"```rust\n{fixed}\n```"
@@ -153,8 +175,15 @@ def format_strandset_example(row: dict[str, Any]) -> tuple[str, str] | None:
             or out_obj.get("code")
             or ""
         ).strip()
-        comment = str(out_obj.get("review_comment") or out_obj.get("explanation") or "").strip()
+        comment = str(
+            out_obj.get("review_comment")
+            or out_obj.get("rationale")
+            or out_obj.get("explanation")
+            or ""
+        ).strip()
         if not before or not after:
+            return None
+        if safe_only and _UNSAFE_RE.search(after):
             return None
         verb = {
             "code_review": "Review and improve",
