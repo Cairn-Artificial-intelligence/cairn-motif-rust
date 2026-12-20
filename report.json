@@ -4,11 +4,71 @@
   "status": "in_progress",
   "repository": "https://github.com/Cairn-Artificial-intelligence/cairn-motif-rust",
   "verifier": {
-    "toolchain_verified": "rustc 1.98.0 / clippy 0.1.98",
+    "toolchain_verified": "rustc 1.100.1 / clippy 0.1.100",
     "systems_tasks": 21,
     "external_benchmarks": ["nuprl/MultiPL-E (humaneval-rs, 156)", "SYSUSELab/RustEvo2"],
     "sft_corpus": "Fortytwo-Network/Strandset-Rust-v1 (Apache-2.0, 191,008 rows)"
   },
-  "baseline_results": [],
+  "baseline_results": [
+    {
+      "model": "Qwen3.5-2B",
+      "model_id": "Qwen/Qwen3.5-2B",
+      "mode": "non_thinking",
+      "by_suite": {
+        "cairn_systems": {
+          "n": 21,
+          "compile_at_1_pct": 19.05,
+          "pass_at_1_pct": 9.52,
+          "pass_at_1_repair_pct": 9.52,
+          "clippy_clean_pct": 9.52,
+          "mean_tokens": 436.5,
+          "mean_tok_per_s": 16.9,
+          "mean_entropy": 0.3837
+        },
+        "multiple_e_humaneval_rs": {
+          "n": 30,
+          "compile_at_1_pct": 70.0,
+          "pass_at_1_pct": 46.67,
+          "pass_at_1_repair_pct": 50.0,
+          "clippy_clean_pct": 70.0,
+          "mean_tokens": 156.9,
+          "mean_tok_per_s": 16.2,
+          "mean_entropy": 0.2294
+        }
+      }
+    },
+    {
+      "model": "Qwen2.5-Coder-3B-Instruct",
+      "model_id": "Qwen/Qwen2.5-Coder-3B-Instruct",
+      "mode": "non_thinking",
+      "elapsed_sec": 981.76,
+      "by_suite": {
+        "cairn_systems": {
+          "n": 21,
+          "compile_at_1_pct": 28.57,
+          "pass_at_1_pct": 19.05,
+          "pass_at_1_repair_pct": 23.81,
+          "clippy_clean_pct": 9.52,
+          "borrow_checker_err_pct": 23.81,
+          "type_trait_err_pct": 52.38,
+          "mean_tokens": 283.3,
+          "mean_tok_per_s": 21.2,
+          "mean_entropy": 0.1789
+        },
+        "multiple_e_humaneval_rs": {
+          "n": 30,
+          "compile_at_1_pct": 86.67,
+          "pass_at_1_pct": 76.67,
+          "pass_at_1_repair_pct": 83.33,
+          "clippy_clean_pct": 70.0,
+          "borrow_checker_err_pct": 0.0,
+          "type_trait_err_pct": 10.0,
+          "mean_tokens": 86.3,
+          "mean_tok_per_s": 21.0,
+          "mean_entropy": 0.13
+        }
+      }
+    }
+  ],
   "post_training_results": []
 }
