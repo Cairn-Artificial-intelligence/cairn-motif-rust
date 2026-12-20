@@ -95,9 +95,18 @@ def load_model_and_tokenizer(
     is_gemma4 = "gemma-4" in model_id.lower() or "gemma4" in model_id.lower()
     use_4bit = load_in_4bit or (is_gemma4 and torch.cuda.is_available() and not native_bf16)
 
+    # Nanbeige Looped Transformer loops layers 0..21 twice; keeping it on a single >=13 GB GPU
+    # avoids cross-GPU cache/mask device mismatches and PCIe overhead during loop 2.
+    is_nanbeige = "nanbeige" in model_id.lower()
+    device_map: Any = "auto" if torch.cuda.is_available() else None
+    if is_nanbeige and torch.cuda.is_available():
+        vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
+        if vram_gb >= 13.0:
+            device_map = {"": 0}
+
     kwargs: dict[str, Any] = {
         "trust_remote_code": True,
-        "device_map": "auto" if torch.cuda.is_available() else None,
+        "device_map": device_map,
         "token": token,
     }
     if use_4bit and torch.cuda.is_available():
@@ -174,9 +183,21 @@ def generate_with_entropy(
     gen_sec = max(time.perf_counter() - t0, 1e-6)
 
     gen_ids = out.sequences[0, input_ids.shape[1] :].detach().cpu().tolist()
-    eos_id = tokenizer.eos_token_id
-    if eos_id is not None and eos_id in gen_ids:
-        gen_ids = gen_ids[: gen_ids.index(eos_id)]
+    eos_ids: set[int] = set()
+    for candidate in (
+        tokenizer.eos_token_id,
+        getattr(getattr(model, "generation_config", None), "eos_token_id", None),
+        getattr(getattr(model, "config", None), "eos_token_id", None),
+    ):
+        if isinstance(candidate, int):
+            eos_ids.add(candidate)
+        elif isinstance(candidate, (list, tuple, set)):
+            eos_ids.update(int(x) for x in candidate if x is not None)
+    if eos_ids:
+        for i, tok_id in enumerate(gen_ids):
+            if tok_id in eos_ids:
+                gen_ids = gen_ids[:i]
+                break
     t_len = min(len(gen_ids), len(step_logits))
     gen_ids = gen_ids[:t_len]
 
@@ -410,23 +431,33 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     all_summaries: list[dict[str, Any]] = []
     all_rows: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
 
     for m in args.models:
         for mode in args.modes:
-            summary, rows = evaluate_model(
-                m,
-                model_alias=args.model_alias if len(args.models) == 1 else None,
-                adapter_path=args.adapter_path if len(args.models) == 1 else None,
-                load_in_4bit=args.load_in_4bit,
-                suite=args.suite,
-                mode=mode,
-                max_new_tokens=args.max_new_tokens,
-                temperature=args.temperature,
-                top_p=args.top_p,
-                limit=args.limit,
-                repair_turns=args.repair_turns,
-                use_clippy=not args.no_clippy,
-            )
+            try:
+                summary, rows = evaluate_model(
+                    m,
+                    model_alias=args.model_alias if len(args.models) == 1 else None,
+                    adapter_path=args.adapter_path if len(args.models) == 1 else None,
+                    load_in_4bit=args.load_in_4bit,
+                    suite=args.suite,
+                    mode=mode,
+                    max_new_tokens=args.max_new_tokens,
+                    temperature=args.temperature,
+                    top_p=args.top_p,
+                    limit=args.limit,
+                    repair_turns=args.repair_turns,
+                    use_clippy=not args.no_clippy,
+                )
+            except Exception as exc:
+                import traceback
+
+                tb = traceback.format_exc()
+                print(f"[ERROR] Model `{m}` (mode={mode}) failed: {exc}\n{tb}", file=sys.stderr, flush=True)
+                errors.append({"model_id": m, "mode": mode, "error": str(exc), "traceback": tb})
+                (out_dir / "errors.json").write_text(json.dumps(errors, indent=2), encoding="utf-8")
+                continue
             all_summaries.append(summary)
             all_rows.extend(rows)
             # Incremental checkpoint after every completed model so partial runs are never lost
@@ -434,6 +465,9 @@ def main() -> int:
             (out_dir / "traces.jsonl").write_text(
                 "\n".join(json.dumps(r) for r in all_rows) + "\n", encoding="utf-8"
             )
+
+    if not all_summaries and errors:
+        raise RuntimeError(f"All models failed evaluation: {[e['model_id'] for e in errors]}")
 
     (out_dir / "summary.json").write_text(json.dumps(all_summaries, indent=2), encoding="utf-8")
     try:
