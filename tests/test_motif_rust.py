@@ -268,3 +268,50 @@ def test_sft_lora_checkpoint_averaging(tmp_path):
     merged = torch.load(out / "adapter_model.bin", map_location="cpu", weights_only=True)
     assert torch.allclose(merged["lora_A"], torch.tensor([3.0, 5.0]))
     assert (out / "adapter_config.json").exists()
+
+
+def test_stage_c_quantization_retention_and_cairn_trace_v1(tmp_path):
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    bench_path = Path(__file__).resolve().parent.parent / "scripts" / "local_bench_rtx3050m.py"
+    spec = importlib.util.spec_from_file_location("local_bench_rtx3050m", bench_path)
+    assert spec is not None and spec.loader is not None
+    bmod = importlib.util.module_from_spec(spec)
+    sys.modules["local_bench_rtx3050m"] = bmod
+    spec.loader.exec_module(bmod)
+
+    qr = bmod.compute_quantization_retention(75.0, 80.0)
+    assert qr["qr_pct"] == pytest.approx(93.75)
+    assert qr["delta_pp"] == pytest.approx(-5.0)
+
+    tr = bmod.build_cairn_trace_record(
+        experiment_id="motif-rust-3b-q4-001",
+        model="CairnLab/motif-rust-3b",
+        quantization="Q4_K_M",
+        device="RTX 3050 Laptop",
+        task_id="humaneval-rs/000",
+        compiled=True,
+        passed=True,
+        generated_tokens=96,
+        decode_tps=48.2,
+        dedicated_vram_mib=2350.0,
+        shared_gpu_mib=42.0,
+        mean_entropy=0.142,
+    )
+    assert tr["schema"] == "cairn.trace.v1"
+    assert tr["metrics"]["true_full_gpu"] is True
+
+    exp_path = Path(__file__).resolve().parent.parent / "scripts" / "merge_and_export_gguf.py"
+    spec2 = importlib.util.spec_from_file_location("merge_and_export_gguf", exp_path)
+    assert spec2 is not None and spec2.loader is not None
+    emod = importlib.util.module_from_spec(spec2)
+    sys.modules["merge_and_export_gguf"] = emod
+    spec2.loader.exec_module(emod)
+
+    mf = tmp_path / "Modelfile.Q4_K_M"
+    emod.write_ollama_modelfile(mf, "motif-rust-3b-Q4_K_M.gguf", "motif-rust-3b (Q4_K_M)")
+    txt = mf.read_text(encoding="utf-8")
+    assert "FROM ./motif-rust-3b-Q4_K_M.gguf" in txt
+    assert "num_ctx 8192" in txt
