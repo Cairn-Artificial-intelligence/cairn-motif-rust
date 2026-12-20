@@ -1,24 +1,21 @@
 #!/usr/bin/env python3
-"""Dual-cloud autonomous runner for Cairn AI Motif-Rust (Colab WSL2 CLI + Kaggle CLI).
+"""Dual-cloud resilient autonomous runner for Cairn AI Motif-Rust (Colab WSL2 CLI + Kaggle CLI).
 
-Zero manual notebooks. Installs `rustup` (`rustc` + `clippy`) automatically on the remote GPU VM,
-runs `eval_rust.py` or `train_sft_strandset.py`, and downloads all JSON/Markdown/Parquet artifacts
-back to `cairn-motif-rust/artifacts/<job>/`.
-
-Examples:
-    python scripts/cloud_run.py --cloud colab --gpu T4 eval --models Qwen/Qwen3.5-2B Qwen/Qwen2.5-Coder-3B-Instruct --suite both --limit 30
-    python scripts/cloud_run.py --cloud kaggle eval --models Qwen/Qwen3.5-2B --suite both --wait
+Key reliability feature for Colab: runs the remote workload **detached** inside the Colab VM
+(`nohup python3 /content/remote_job.py > /content/cairn_out/run.log 2>&1 &`) and polls via short
+retry-wrapped `colab exec` calls. Even if the local Windows ISP/TLS connection drops mid-run,
+the GPU job keeps running cleanly inside Google Colab without interruption.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 REPO_URL = "https://github.com/Cairn-Artificial-intelligence/cairn-motif-rust.git"
@@ -52,10 +49,12 @@ def _render_remote_script(
         import subprocess
         import sys
         import time
+        import traceback
         from pathlib import Path
 
         os.environ["USE_HUB_KERNELS"] = "NO"
         os.environ["TOKENIZERS_PARALLELISM"] = "false"
+        os.environ["PYTHONUNBUFFERED"] = "1"
         os.environ["HF_HOME"] = "/tmp/hf_cache"
         os.environ["RUSTUP_HOME"] = "/tmp/rustup"
         os.environ["CARGO_HOME"] = "/tmp/cargo"
@@ -64,6 +63,7 @@ def _render_remote_script(
         OUT_DIR = Path({out_dir_remote!r})
         OUT_DIR.mkdir(parents=True, exist_ok=True)
         WORK_REPO = Path("/tmp/cairn-motif-rust")
+        STATUS_FILE = OUT_DIR / "job_status.json"
         T0 = time.time()
 
 
@@ -107,40 +107,54 @@ def _render_remote_script(
 
 
         def main():
-            ensure_rust()
-            run(
-                [
-                    sys.executable,
-                    "-m",
-                    "pip",
-                    "install",
-                    "-q",
-                    "-U",
-                    "transformers",
-                    "peft",
-                    "accelerate",
-                    "bitsandbytes",
-                    "datasets",
-                    "duckdb",
-                    "pyarrow",
-                    "pyyaml",
-                    "pytest",
-                    "huggingface_hub",
-                    *{extra_pip!r},
-                ]
-            )
-            if WORK_REPO.exists():
-                run(["git", "-C", str(WORK_REPO), "pull", "--ff-only"])
-            else:
-                run(["git", "clone", "--depth", "1", "--branch", {branch!r}, {repo_url!r}, str(WORK_REPO)])
+            STATUS_FILE.write_text(json.dumps({{"state": "running", "started_at": T0}}), encoding="utf-8")
+            try:
+                ensure_rust()
+                run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "pip",
+                        "install",
+                        "-q",
+                        "-U",
+                        "transformers",
+                        "peft",
+                        "accelerate",
+                        "bitsandbytes",
+                        "datasets",
+                        "duckdb",
+                        "pyarrow",
+                        "pyyaml",
+                        "pytest",
+                        "huggingface_hub",
+                        *{extra_pip!r},
+                    ]
+                )
+                if WORK_REPO.exists():
+                    run(["git", "-C", str(WORK_REPO), "pull", "--ff-only"])
+                else:
+                    run(["git", "clone", "--depth", "1", "--branch", {branch!r}, {repo_url!r}, str(WORK_REPO)])
 
-            env = dict(os.environ, PYTHONPATH=str(WORK_REPO / "src"))
-            run([sys.executable, "-m", "pytest", "-q"], cwd=str(WORK_REPO), env=env)
-            inner = [sys.executable if x == "__PY__" else x for x in {inner_cmd!r}]
-            run(inner, cwd=str(WORK_REPO), env=env)
-            manifest = {{"elapsed_sec": round(time.time() - T0, 2), "status": "ok"}}
-            (OUT_DIR / "cloud_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-            print("[done]", json.dumps(manifest), flush=True)
+                env = dict(os.environ, PYTHONPATH=str(WORK_REPO / "src"))
+                run([sys.executable, "-m", "pytest", "-q"], cwd=str(WORK_REPO), env=env)
+                inner = [sys.executable if x == "__PY__" else x for x in {inner_cmd!r}]
+                run(inner, cwd=str(WORK_REPO), env=env)
+
+                # Pack any LoRA adapter directory into a single tarball for fast download
+                adapter_dir = OUT_DIR / "adapter_final"
+                if adapter_dir.exists():
+                    run(["tar", "-czf", str(OUT_DIR / "adapter_final.tar.gz"), "-C", str(OUT_DIR), "adapter_final"])
+
+                manifest = {{"state": "complete", "elapsed_sec": round(time.time() - T0, 2)}}
+                (OUT_DIR / "cloud_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+                STATUS_FILE.write_text(json.dumps(manifest), encoding="utf-8")
+                print("[done]", json.dumps(manifest), flush=True)
+            except Exception as exc:
+                err = {{"state": "error", "error": str(exc), "traceback": traceback.format_exc()}}
+                STATUS_FILE.write_text(json.dumps(err, indent=2), encoding="utf-8")
+                print("[error]", err["traceback"], flush=True)
+                raise
 
 
         if __name__ == "__main__":
@@ -149,12 +163,57 @@ def _render_remote_script(
     )
 
 
-def run_on_colab(
+def _colab_cmd(
+    colab_args: list[str],
+    *,
+    wsl_distro: str = "Ubuntu",
+    retries: int = 6,
+    stdin_text: str | None = None,
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    cmd = [
+        "wsl.exe",
+        "-d",
+        wsl_distro,
+        "-u",
+        "root",
+        "--",
+        "env",
+        "PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring",
+        "/root/.local/bin/colab",
+        *colab_args,
+    ]
+    last_proc: subprocess.CompletedProcess[str] | None = None
+    for attempt in range(1, retries + 1):
+        proc = subprocess.run(cmd, input=stdin_text, text=True, capture_output=True)
+        if proc.returncode == 0:
+            return proc
+        last_proc = proc
+        combined = f"{proc.stdout}\n{proc.stderr}"
+        is_transient = any(
+            k in combined
+            for k in ("SSLError", "SSLEOFError", "ConnectionError", "Connection was lost", "Max retries", "502", "503")
+        )
+        if is_transient and attempt < retries:
+            wait = min(15.0, 2.5 * attempt)
+            print(f"[colab retry {attempt}/{retries}] transient TLS/network error; waiting {wait:.1f}s...", flush=True)
+            time.sleep(wait)
+            continue
+        if not check:
+            return proc
+        raise RuntimeError(f"colab {' '.join(colab_args)} failed (rc={proc.returncode}):\n{combined}")
+    assert last_proc is not None
+    if not check:
+        return last_proc
+    raise RuntimeError(f"colab {' '.join(colab_args)} failed after {retries} retries.")
+
+
+def run_on_colab_detached(
     *,
     job_name: str,
     script_text: str,
     gpu: str,
-    timeout_s: int,
+    poll_interval_s: int = 25,
     wsl_distro: str = "Ubuntu",
 ) -> int:
     stage_dir = STAGING_ROOT / f"colab_{job_name}"
@@ -167,59 +226,103 @@ def run_on_colab(
     out_local.mkdir(parents=True, exist_ok=True)
     session_name = re.sub(r"[^a-z0-9-]+", "-", job_name.lower()).strip("-")[:32]
 
-    colab_prefix = [
-        "wsl.exe",
-        "-d",
-        wsl_distro,
-        "-u",
-        "root",
-        "--",
-        "env",
-        "PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring",
-        "/root/.local/bin/colab",
-    ]
-    print(f"[colab] Launching session `{session_name}` on GPU={gpu} ...", flush=True)
+    print(f"[colab] Provisioning resilient detached session `{session_name}` (GPU={gpu}) ...", flush=True)
+    _colab_cmd(["new", "-s", session_name, "--gpu", gpu], wsl_distro=wsl_distro)
+
     rc = 0
     try:
-        subprocess.check_call(
-            [
-                *colab_prefix,
-                "run",
-                "--gpu",
-                gpu,
-                "--keep",
-                "-s",
-                session_name,
-                "--timeout",
-                str(timeout_s),
-                wsl_script,
-            ]
+        _colab_cmd(["upload", "-s", session_name, wsl_script, "/content/remote_job.py"], wsl_distro=wsl_distro)
+        launch_py = (
+            "import subprocess, pathlib\n"
+            "pathlib.Path('/content/cairn_out').mkdir(parents=True, exist_ok=True)\n"
+            "logf = open('/content/cairn_out/run.log', 'wb')\n"
+            "p = subprocess.Popen(['python3', '-u', '/content/remote_job.py'], stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)\n"
+            "pathlib.Path('/content/cairn_out/pid').write_text(str(p.pid))\n"
+            "print('LAUNCHED_PID', p.pid)\n"
         )
-        # Download summary + traces back to Windows
-        for fname in ("summary.json", "summary.md", "traces.parquet", "traces.jsonl", "cloud_manifest.json"):
+        res = _colab_cmd(["exec", "-s", session_name], wsl_distro=wsl_distro, stdin_text=launch_py)
+        print(res.stdout.strip(), flush=True)
+
+        printed_lines = 0
+        t0 = time.time()
+        while True:
+            time.sleep(poll_interval_s)
+            poll_py = (
+                "import json, os, pathlib\n"
+                "lp = pathlib.Path('/content/cairn_out/run.log')\n"
+                "lines = lp.read_text(encoding='utf-8', errors='replace').splitlines() if lp.exists() else []\n"
+                "sp = pathlib.Path('/content/cairn_out/job_status.json')\n"
+                "st = json.loads(sp.read_text(encoding='utf-8')) if sp.exists() else {'state': 'starting'}\n"
+                "pid_p = pathlib.Path('/content/cairn_out/pid')\n"
+                "alive = False\n"
+                "if pid_p.exists():\n"
+                "    try:\n"
+                "        os.kill(int(pid_p.read_text().strip()), 0)\n"
+                "        alive = True\n"
+                "    except OSError:\n"
+                "        alive = False\n"
+                f"print(json.dumps({{'state': st.get('state'), 'alive': alive, 'total_lines': len(lines), 'new_lines': lines[{printed_lines}:]}}))\n"
+            )
+            p_res = _colab_cmd(["exec", "-s", session_name], wsl_distro=wsl_distro, stdin_text=poll_py, check=False)
+            if p_res.returncode != 0:
+                print(f"[{int(time.time() - t0):4d}s] transient poll issue; retrying...", flush=True)
+                continue
+            payload_line = ""
+            for ln in reversed(p_res.stdout.splitlines()):
+                if ln.strip().startswith("{"):
+                    payload_line = ln.strip()
+                    break
+            if not payload_line:
+                continue
+            info = json.loads(payload_line)
+            for new_ln in info.get("new_lines", []):
+                print(new_ln, flush=True)
+            printed_lines = int(info.get("total_lines", printed_lines))
+            state = info.get("state")
+            alive = bool(info.get("alive"))
+            if state == "complete":
+                print(f"[colab] Job `{session_name}` completed cleanly in {int(time.time() - t0)}s.", flush=True)
+                break
+            if state == "error" or (not alive and state != "starting"):
+                print(f"[colab] Job `{session_name}` stopped with state={state}, alive={alive}.", file=sys.stderr, flush=True)
+                rc = 1
+                break
+
+        # Pull all produced artifacts back to Windows with automatic TLS retries
+        for fname in (
+            "summary.json",
+            "summary.md",
+            "traces.parquet",
+            "traces.jsonl",
+            "sft_metrics.jsonl",
+            "adapter_final.tar.gz",
+            "cloud_manifest.json",
+            "run.log",
+        ):
             remote_file = f"/content/cairn_out/{fname}"
             local_wsl = _win_to_wsl(out_local / fname)
-            subprocess.run(
-                [*colab_prefix, "download", "-s", session_name, remote_file, local_wsl],
+            d_res = _colab_cmd(
+                ["download", "-s", session_name, remote_file, local_wsl],
+                wsl_distro=wsl_distro,
+                retries=4,
                 check=False,
             )
-        print(f"[colab] Artifacts downloaded to {out_local}", flush=True)
-    except subprocess.CalledProcessError as exc:
-        rc = exc.returncode
+            if d_res.returncode == 0:
+                print(f"[download] {fname} -> {out_local / fname}", flush=True)
     finally:
         print(f"[colab] Releasing session `{session_name}` ...", flush=True)
-        subprocess.run([*colab_prefix, "stop", "-s", session_name], check=False)
+        _colab_cmd(["stop", "-s", session_name], wsl_distro=wsl_distro, retries=6, check=False)
     return rc
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description="Cairn Motif-Rust Dual-Cloud Runner")
+    p = argparse.ArgumentParser(description="Cairn Motif-Rust Resilient Dual-Cloud Runner")
     p.add_argument("--cloud", choices=["colab", "kaggle"], default="colab")
     p.add_argument("--gpu", default="T4", help="Colab GPU (T4, L4, A100)")
     p.add_argument("--repo-url", default=REPO_URL)
     p.add_argument("--branch", default="main")
     p.add_argument("--job-name", default="motif-rust-eval")
-    p.add_argument("--timeout", type=int, default=0)
+    p.add_argument("--poll-interval", type=int, default=25)
     sub = p.add_subparsers(dest="cmd", required=True)
 
     pe = sub.add_parser("eval", help="Run Rust benchmark evaluation")
@@ -286,9 +389,14 @@ def main() -> int:
     )
 
     if args.cloud == "colab":
-        return run_on_colab(job_name=args.job_name, script_text=script, gpu=args.gpu, timeout_s=args.timeout)
+        return run_on_colab_detached(
+            job_name=args.job_name,
+            script_text=script,
+            gpu=args.gpu,
+            poll_interval_s=args.poll_interval,
+        )
 
-    raise NotImplementedError("Use --cloud colab for instant zero-queue T4, or Kaggle staging coming next.")
+    raise NotImplementedError("Use --cloud colab for instant zero-queue T4.")
 
 
 if __name__ == "__main__":

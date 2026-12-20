@@ -429,6 +429,11 @@ def main() -> int:
             )
             all_summaries.append(summary)
             all_rows.extend(rows)
+            # Incremental checkpoint after every completed model so partial runs are never lost
+            (out_dir / "summary.json").write_text(json.dumps(all_summaries, indent=2), encoding="utf-8")
+            (out_dir / "traces.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in all_rows) + "\n", encoding="utf-8"
+            )
 
     (out_dir / "summary.json").write_text(json.dumps(all_summaries, indent=2), encoding="utf-8")
     try:
