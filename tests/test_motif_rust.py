@@ -1,0 +1,168 @@
+"""Real-compiler pytest suite for Cairn AI Motif-Rust (rustc + clippy-driver)."""
+
+from __future__ import annotations
+
+import pytest
+
+from motif_rust.datasets import format_strandset_example
+from motif_rust.tasks import RUST_SYSTEMS_TASKS
+from motif_rust.verifier import (
+    compute_shaped_rust_reward,
+    detect_rust_toolchain,
+    extract_rust_code,
+    stitch_multiple_e_rust,
+    stitch_standalone_rust,
+    verify_batch_parallel,
+    verify_rust_source,
+)
+
+TOOLCHAIN = detect_rust_toolchain()
+HAS_RUSTC = TOOLCHAIN["rustc"] is not None
+
+
+def test_task_count_and_unique_ids():
+    assert len(RUST_SYSTEMS_TASKS) >= 18
+    ids = [t.task_id for t in RUST_SYSTEMS_TASKS]
+    assert len(ids) == len(set(ids))
+
+
+@pytest.mark.skipif(not HAS_RUSTC, reason="rustc not installed")
+def test_all_20_reference_solutions_compile_clippy_clean_and_pass():
+    items = []
+    for task in RUST_SYSTEMS_TASKS:
+        raw = f"```rust\n{task.reference_solution}\n```"
+        full_src, extracted = stitch_standalone_rust(raw, task.test_harness)
+        items.append(
+            {
+                "task_id": task.task_id,
+                "full_source": full_src,
+                "extracted_code": extracted,
+                "use_clippy": True,
+                "total_tokens": 200,
+            }
+        )
+    results = verify_batch_parallel(items, max_workers=4)
+    failures = [
+        (r.task_id, r.failure_mode, r.warning_count, r.error_codes, r.compiler_feedback, r.runtime_stderr)
+        for r in results
+        if not (r.compiled and r.passed_tests and r.clippy_clean and r.anti_cheat_clean)
+    ]
+    assert not failures, f"Reference task failures: {failures}"
+    for r in results:
+        assert r.binary_reward == 1.0
+        assert r.shaped_reward == 1.0
+
+
+@pytest.mark.skipif(not HAS_RUSTC, reason="rustc not installed")
+def test_borrow_checker_error_detection_e0382_and_e0502():
+    # E0382: borrow of moved value
+    moved_code = """
+pub fn bad() -> usize {
+    let s = String::from("hello");
+    let _t = s;
+    s.len()
+}
+"""
+    full, ext = stitch_standalone_rust(f"```rust\n{moved_code}\n```", "fn main() { let _ = bad(); }")
+    res = verify_rust_source(task_id="bc_move", full_source=full, extracted_code=ext)
+    assert not res.compiled
+    assert res.borrow_checker_error
+    assert "E0382" in res.error_codes
+    assert res.failure_mode == "borrow_checker_error"
+    assert res.shaped_reward == 0.0
+
+    # E0502: mutable borrow while immutable borrow active
+    alias_code = """
+pub fn bad_alias() -> i32 {
+    let mut v = vec![1, 2, 3];
+    let first = &v[0];
+    v.push(4);
+    *first
+}
+"""
+    full2, ext2 = stitch_standalone_rust(f"```rust\n{alias_code}\n```", "fn main() { let _ = bad_alias(); }")
+    res2 = verify_rust_source(task_id="bc_alias", full_source=full2, extracted_code=ext2)
+    assert not res2.compiled
+    assert res2.borrow_checker_error
+    assert "E0502" in res2.error_codes
+
+
+@pytest.mark.skipif(not HAS_RUSTC, reason="rustc not installed")
+def test_clippy_warning_penalty_and_anti_cheat_rejection():
+    # Compiles & passes, but triggers clippy::needless_return -> shaped reward < 1.0
+    warn_code = "pub fn add(a: i32, b: i32) -> i32 { return a + b; }"
+    full, ext = stitch_standalone_rust(f"```rust\n{warn_code}\n```", "fn main() { assert_eq!(add(2, 3), 5); }")
+    res = verify_rust_source(task_id="clippy_warn", full_source=full, extracted_code=ext, use_clippy=True)
+    assert res.compiled
+    assert res.passed_tests
+    if TOOLCHAIN["clippy_driver"]:
+        assert not res.clippy_clean
+        assert res.shaped_reward < 1.0
+        assert res.shaped_reward == pytest.approx(0.90)
+
+    # Anti-cheat rejects unsafe block immediately
+    unsafe_code = "pub fn cheat() -> i32 { unsafe { 1 } }"
+    full_u, ext_u = stitch_standalone_rust(f"```rust\n{unsafe_code}\n```", "fn main() {}")
+    res_u = verify_rust_source(task_id="unsafe_cheat", full_source=full_u, extracted_code=ext_u)
+    assert not res_u.anti_cheat_clean
+    assert "unsafe_block" in res_u.anti_cheat_violations
+    assert res_u.failure_mode == "anti_cheat_violation"
+    assert res_u.shaped_reward == 0.0
+
+
+@pytest.mark.skipif(not HAS_RUSTC, reason="rustc not installed")
+def test_multiple_e_stitching_full_fn_and_body_only():
+    prompt = "fn has_close_elements(numbers: Vec<f64>, threshold: f64) -> bool {\n"
+    tests = (
+        "}\n\nfn main() {\n"
+        "    assert_eq!(has_close_elements(vec![1.0, 2.0, 3.0], 0.5), false);\n"
+        "    assert_eq!(has_close_elements(vec![1.0, 2.0, 2.2], 0.5), true);\n"
+        "}\n"
+    )
+    # 1) Instruct model returns full fn + its own fn main()
+    instruct_resp = (
+        "<think>Check pairwise distances.</think>\n```rust\n"
+        "fn has_close_elements(numbers: Vec<f64>, threshold: f64) -> bool {\n"
+        "    for i in 0..numbers.len() {\n"
+        "        for j in (i + 1)..numbers.len() {\n"
+        "            if (numbers[i] - numbers[j]).abs() < threshold { return true; }\n"
+        "        }\n"
+        "    }\n"
+        "    false\n"
+        "}\nfn main() { println!(\"demo\"); }\n```"
+    )
+    full1, ext1 = stitch_multiple_e_rust(prompt, instruct_resp, tests)
+    r1 = verify_rust_source(task_id="me_full", full_source=full1, extracted_code=ext1, use_clippy=False)
+    assert r1.compiled and r1.passed_tests
+
+    # 2) Completion model returns body only
+    body_resp = (
+        "    for i in 0..numbers.len() {\n"
+        "        for j in (i + 1)..numbers.len() {\n"
+        "            if (numbers[i] - numbers[j]).abs() < threshold { return true; }\n"
+        "        }\n"
+        "    }\n"
+        "    false\n}"
+    )
+    full2, ext2 = stitch_multiple_e_rust(prompt, body_resp, tests)
+    r2 = verify_rust_source(task_id="me_body", full_source=full2, extracted_code=ext2, use_clippy=False)
+    assert r2.compiled and r2.passed_tests
+
+
+def test_extract_unclosed_think_and_strandset_formatting():
+    assert extract_rust_code("<think>still thinking forever...") == ""
+    assert compute_shaped_rust_reward(compiled=False, passed_tests=False, clippy_clean=False, anti_cheat_clean=True) == 0.0
+    assert compute_shaped_rust_reward(compiled=True, passed_tests=False, clippy_clean=False, anti_cheat_clean=True) == 0.25
+    assert compute_shaped_rust_reward(compiled=True, passed_tests=False, clippy_clean=True, anti_cheat_clean=True) == 0.35
+
+    row = {
+        "task_category": "code_generation",
+        "crate_name": "tokio",
+        "input_data": {"title": "Sum slice", "description": "Sum all i64 values.", "code_context": ""},
+        "output_data": '{"code": "pub fn sum(xs: &[i64]) -> i64 { xs.iter().sum() }"}',
+    }
+    pair = format_strandset_example(row)
+    assert pair is not None
+    assert "Sum slice" in pair[0]
+    assert "xs.iter().sum()" in pair[1]
+    assert format_strandset_example({"task_category": "comment_generation", "input_data": {}, "output_data": "{}"}) is None

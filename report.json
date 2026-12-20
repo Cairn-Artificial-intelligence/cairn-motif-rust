@@ -1,0 +1,14 @@
+{
+  "report_id": "CAIRN-TR-2026-03",
+  "title": "Motif-Rust: Compiler-Verified Compact Rust Specialists (2B-4B)",
+  "status": "in_progress",
+  "repository": "https://github.com/Cairn-Artificial-intelligence/cairn-motif-rust",
+  "verifier": {
+    "toolchain_verified": "rustc 1.98.0 / clippy 0.1.98",
+    "systems_tasks": 21,
+    "external_benchmarks": ["nuprl/MultiPL-E (humaneval-rs, 156)", "SYSUSELab/RustEvo2"],
+    "sft_corpus": "Fortytwo-Network/Strandset-Rust-v1 (Apache-2.0, 191,008 rows)"
+  },
+  "baseline_results": [],
+  "post_training_results": []
+}

@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cairn-motif-rust"
+version = "0.1.0"
+description = "Cairn AI Motif-Rust: compiler-verified Rust post-training, anti-cheat borrow-checker harness, and compact local specialist models."
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "Apache-2.0"}
+dependencies = [
+    "pyyaml>=6.0",
+    "duckdb>=1.0",
+    "pyarrow>=15.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
