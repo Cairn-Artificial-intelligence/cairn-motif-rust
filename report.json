@@ -101,7 +101,41 @@
           "mean_entropy": 0.1213
         }
       }
+    },
+    {
+      "model": "MiniCPM5-2B",
+      "model_id": "openbmb/MiniCPM5-2B",
+      "mode": "non_thinking",
+      "precision": "fp16",
+      "elapsed_sec": 1885.17,
+      "by_suite": {
+        "cairn_systems": {
+          "n": 21,
+          "compile_at_1_pct": 19.05,
+          "pass_at_1_pct": 9.52,
+          "pass_at_1_repair_pct": 9.52,
+          "clippy_clean_pct": 9.52,
+          "borrow_checker_err_pct": 4.76,
+          "type_trait_err_pct": 57.14,
+          "mean_tokens": 322.0,
+          "mean_tok_per_s": 11.9,
+          "mean_entropy": 0.1274
+        },
+        "multiple_e_humaneval_rs": {
+          "n": 30,
+          "compile_at_1_pct": 66.67,
+          "pass_at_1_pct": 63.33,
+          "pass_at_1_repair_pct": 83.33,
+          "clippy_clean_pct": 60.0,
+          "borrow_checker_err_pct": 3.33,
+          "type_trait_err_pct": 30.0,
+          "mean_tokens": 180.9,
+          "mean_tok_per_s": 11.7,
+          "mean_entropy": 0.1318
+        }
+      }
     }
   ],
+  "selected_base": "Qwen/Qwen2.5-Coder-3B-Instruct",
   "post_training_results": []
 }
