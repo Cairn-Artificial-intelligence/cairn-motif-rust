@@ -325,10 +325,97 @@ def run_on_colab_detached(
     return rc
 
 
+def _slugify(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "cairn-rust-job"
+
+
+def _detect_kaggle_user(explicit_owner: str | None = None) -> str:
+    if explicit_owner:
+        return explicit_owner.strip()
+    from kaggle.api.kaggle_api_extended import KaggleApi
+
+    api = KaggleApi()
+    api.authenticate()
+    user = api.get_config_value("username")
+    if not user:
+        raise RuntimeError("Kaggle CLI not authenticated. Run `kaggle auth login` first.")
+    return str(user).strip()
+
+
+def run_on_kaggle(
+    *,
+    job_name: str,
+    script_text: str,
+    accelerator: str,
+    owner: str | None = None,
+    wait: bool = False,
+) -> int:
+    user = _detect_kaggle_user(owner)
+    slug = _slugify(job_name)
+    if len(slug) < 5:
+        slug = f"cairn-{slug}"
+    kernel_ref = f"{user}/{slug}"
+    stage_dir = STAGING_ROOT / f"kaggle_{slug}"
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    meta = {
+        "id": kernel_ref,
+        "title": " ".join(p for p in slug.split("-") if p),
+        "code_file": "run.py",
+        "language": "python",
+        "kernel_type": "script",
+        "is_private": True,
+        "enable_gpu": "tpu" not in accelerator.lower() and accelerator.lower() != "none",
+        "enable_tpu": "tpu" in accelerator.lower(),
+        "enable_internet": True,
+        "machine_shape": None if accelerator.lower() == "none" else accelerator,
+        "dataset_sources": [],
+        "competition_sources": [],
+        "kernel_sources": [],
+        "model_sources": [],
+    }
+    (stage_dir / "kernel-metadata.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    (stage_dir / "run.py").write_text(script_text, encoding="utf-8")
+
+    push_cmd = ["kaggle", "kernels", "push", "-p", str(stage_dir)]
+    if accelerator.lower() != "none":
+        push_cmd.extend(["--accelerator", accelerator])
+    for attempt in range(1, 6):
+        proc = subprocess.run(push_cmd, text=True, capture_output=True)
+        if proc.returncode == 0:
+            print(proc.stdout.strip(), flush=True)
+            break
+        if attempt == 5:
+            raise RuntimeError(f"kaggle push failed:\n{proc.stdout}\n{proc.stderr}")
+        time.sleep(3 * attempt)
+
+    if not wait:
+        print(f"[kaggle] Submitted {kernel_ref} (https://www.kaggle.com/code/{kernel_ref})", flush=True)
+        return 0
+
+    t0 = time.time()
+    while True:
+        time.sleep(25)
+        st = subprocess.run(["kaggle", "kernels", "status", kernel_ref], text=True, capture_output=True)
+        line = (st.stdout or st.stderr).strip()
+        print(f"[{int(time.time() - t0):4d}s] {line}", flush=True)
+        if "complete" in line.lower():
+            out_local = ARTIFACTS_ROOT / slug
+            out_local.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["kaggle", "kernels", "output", kernel_ref, "-p", str(out_local), "-o"], check=True)
+            print(f"[kaggle] Artifacts downloaded to {out_local}", flush=True)
+            return 0
+        if "error" in line.lower() or "cancel" in line.lower():
+            subprocess.run(["kaggle", "kernels", "logs", kernel_ref], check=False)
+            return 1
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description="Cairn Motif-Rust Resilient Dual-Cloud Runner")
     p.add_argument("--cloud", choices=["colab", "kaggle"], default="colab")
     p.add_argument("--gpu", default="T4", help="Colab GPU (T4, L4, A100)")
+    p.add_argument("--accelerator", default="NvidiaTeslaT4", help="Kaggle accelerator (NvidiaTeslaT4)")
+    p.add_argument("--owner", default=None, help="Optional Kaggle username")
+    p.add_argument("--wait", action="store_true", help="Wait for Kaggle completion and download artifacts")
     p.add_argument("--repo-url", default=REPO_URL)
     p.add_argument("--branch", default="main")
     p.add_argument("--job-name", default="motif-rust-eval")
@@ -349,6 +436,13 @@ def main() -> int:
     ps.add_argument("--max-steps", type=int, default=300)
     ps.add_argument("--max-samples", type=int, default=4000)
     ps.add_argument("--load-in-4bit", action="store_true")
+
+    pr = sub.add_parser("rlvr", help="Run Stage B Compiler-in-the-Loop RLVR")
+    pr.add_argument("--model", required=True)
+    pr.add_argument("--algo", choices=["sapo", "dapo_drgrpo"], default="sapo")
+    pr.add_argument("--steps", type=int, default=40)
+    pr.add_argument("--group-size", type=int, default=4)
+    pr.add_argument("--load-in-4bit", action="store_true")
 
     args = p.parse_args()
     out_remote = "/content/cairn_out" if args.cloud == "colab" else "/kaggle/working/out"
@@ -374,7 +468,7 @@ def main() -> int:
             inner.extend(["--limit", str(args.limit)])
         if args.load_in_4bit:
             inner.append("--load-in-4bit")
-    else:
+    elif args.cmd == "sft":
         inner = [
             "__PY__",
             "scripts/train_sft_strandset.py",
@@ -384,6 +478,23 @@ def main() -> int:
             str(args.max_steps),
             "--max-samples",
             str(args.max_samples),
+            "--out-dir",
+            out_remote,
+        ]
+        if args.load_in_4bit:
+            inner.append("--load-in-4bit")
+    else:
+        inner = [
+            "__PY__",
+            "scripts/train_rlvr_rust.py",
+            "--model",
+            args.model,
+            "--algo",
+            args.algo,
+            "--steps",
+            str(args.steps),
+            "--group-size",
+            str(args.group_size),
             "--out-dir",
             out_remote,
         ]
@@ -406,7 +517,13 @@ def main() -> int:
             poll_interval_s=args.poll_interval,
         )
 
-    raise NotImplementedError("Use --cloud colab for instant zero-queue T4.")
+    return run_on_kaggle(
+        job_name=args.job_name,
+        script_text=script,
+        accelerator=args.accelerator,
+        owner=args.owner,
+        wait=args.wait,
+    )
 
 
 if __name__ == "__main__":

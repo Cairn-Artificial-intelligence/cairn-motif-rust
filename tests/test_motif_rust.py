@@ -166,3 +166,37 @@ def test_extract_unclosed_think_and_strandset_formatting():
     assert "Sum slice" in pair[0]
     assert "xs.iter().sum()" in pair[1]
     assert format_strandset_example({"task_category": "comment_generation", "input_data": {}, "output_data": "{}"}) is None
+
+
+def test_rlvr_sapo_dapo_loss_and_8020_mask():
+    import importlib.util
+    import sys
+    from pathlib import Path
+    import torch
+
+    rlvr_path = Path(__file__).resolve().parent.parent / "scripts" / "train_rlvr_rust.py"
+    spec = importlib.util.spec_from_file_location("train_rlvr_rust", rlvr_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["train_rlvr_rust"] = mod
+    spec.loader.exec_module(mod)
+
+    lp = torch.tensor([[-1.0, -0.5, -2.0, -0.2, -1.5]], requires_grad=True)
+    old_lp = lp.detach() - 0.05
+    adv = torch.tensor([[0.5, 0.5, 0.5, 0.5, 0.5]])
+    ent = torch.tensor([[0.1, 0.2, 1.4, 0.05, 0.9]])
+    resp_mask = torch.ones_like(ent)
+
+    he_mask = mod.build_top_entropy_mask(ent, resp_mask, quantile=0.80, min_h=0.25)
+    assert he_mask.sum().item() == 1.0
+    assert he_mask[0, 2].item() == 1.0  # highest-entropy fork token selected
+
+    loss_sapo, m_sapo = mod.compute_sapo_or_dapo_loss(lp, old_lp, adv, he_mask, algo="sapo")
+    loss_sapo.backward()
+    assert lp.grad is not None and torch.isfinite(lp.grad).all()
+    assert m_sapo["active_tokens"] == 1.0
+
+    lp2 = lp.detach().clone().requires_grad_(True)
+    loss_dapo, _ = mod.compute_sapo_or_dapo_loss(lp2, old_lp, adv, he_mask, algo="dapo_drgrpo")
+    loss_dapo.backward()
+    assert lp2.grad is not None and torch.isfinite(lp2.grad).all()
