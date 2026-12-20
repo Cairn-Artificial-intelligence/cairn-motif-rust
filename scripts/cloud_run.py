@@ -69,7 +69,23 @@ def _render_remote_script(
 
         def run(cmd, cwd=None, env=None):
             print("[cmd]", " ".join(map(str, cmd)), flush=True)
-            subprocess.check_call(list(map(str, cmd)), cwd=cwd, env=env)
+            child_env = dict(env or os.environ)
+            child_env["PYTHONUNBUFFERED"] = "1"
+            proc = subprocess.Popen(
+                list(map(str, cmd)),
+                cwd=cwd,
+                env=child_env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                print(line, end="", flush=True)
+            rc = proc.wait()
+            if rc != 0:
+                raise subprocess.CalledProcessError(rc, cmd)
 
 
         def ensure_rust():
@@ -203,7 +219,7 @@ def main() -> int:
     p.add_argument("--repo-url", default=REPO_URL)
     p.add_argument("--branch", default="main")
     p.add_argument("--job-name", default="motif-rust-eval")
-    p.add_argument("--timeout", type=int, default=600)
+    p.add_argument("--timeout", type=int, default=0)
     sub = p.add_subparsers(dest="cmd", required=True)
 
     pe = sub.add_parser("eval", help="Run Rust benchmark evaluation")
