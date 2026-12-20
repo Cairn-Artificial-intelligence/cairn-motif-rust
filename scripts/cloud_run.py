@@ -185,7 +185,17 @@ def _colab_cmd(
     ]
     last_proc: subprocess.CompletedProcess[str] | None = None
     for attempt in range(1, retries + 1):
-        proc = subprocess.run(cmd, input=stdin_text, text=True, capture_output=True)
+        try:
+            proc = subprocess.run(cmd, input=stdin_text, text=True, capture_output=True, timeout=90)
+        except subprocess.TimeoutExpired:
+            if attempt < retries:
+                wait = min(15.0, 2.5 * attempt)
+                print(f"[colab retry {attempt}/{retries}] colab CLI timed out (90s); waiting {wait:.1f}s...", flush=True)
+                time.sleep(wait)
+                continue
+            if not check:
+                return subprocess.CompletedProcess(cmd, returncode=124, stdout="", stderr="timeout")
+            raise RuntimeError(f"colab {' '.join(colab_args)} timed out after {retries} retries.")
         if proc.returncode == 0:
             return proc
         last_proc = proc
