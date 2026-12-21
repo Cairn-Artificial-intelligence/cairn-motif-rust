@@ -298,6 +298,40 @@
         "blind_systems_compile_pct": 66.67,
         "blind_systems_pass_pct": 14.29,
         "blind_systems_clippy_pct": 38.1
+      },
+      "rustevo2_blind_50": {
+        "q6_k": {
+          "n": 50,
+          "compile_at_1_pct": 74.0,
+          "pass_at_1_pct": 66.0,
+          "pass_at_1_repair_pct": 74.0,
+          "borrow_checker_err_pct": 4.0,
+          "type_trait_err_pct": 16.0,
+          "mean_tokens": 46.4,
+          "mean_decode_tps": 61.16,
+          "peak_dedicated_vram_mib": 3467.0,
+          "shared_gpu_delta_mib": 0.0,
+          "true_full_gpu": true
+        },
+        "q4_k_m": {
+          "n": 50,
+          "compile_at_1_pct": 70.0,
+          "pass_at_1_pct": 62.0,
+          "pass_at_1_repair_pct": 72.0,
+          "borrow_checker_err_pct": 4.0,
+          "type_trait_err_pct": 20.0,
+          "mean_tokens": 47.7,
+          "mean_decode_tps": 76.27,
+          "peak_dedicated_vram_mib": 2889.0,
+          "shared_gpu_delta_mib": 0.0,
+          "true_full_gpu": true
+        }
+      },
+      "v2_systems_repair_prep": {
+        "disjoint_train_systems_tasks": 41,
+        "mined_repair_trajectories": 37,
+        "total_verified_v2_trajectories": 78,
+        "dataset_path": "data/v2_systems_repair.jsonl"
       }
     }
   }

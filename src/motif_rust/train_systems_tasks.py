@@ -932,4 +932,1008 @@ TRAIN_SYSTEMS_TASKS: tuple[RustSystemsTask, ...] = (
             "}"
         ),
     ),
+    # --- Motif-Rust v2 Expansion (+20 disjoint Systems tasks => 40 total) ---
+    RustSystemsTask(
+        task_id="train_sys_zero_copy_query_pairs",
+        category="lifetimes",
+        difficulty="medium",
+        prompt=(
+            "Implement `pub fn parse_query_pairs(query: &str) -> Vec<(&str, &str)>` that splits "
+            "an optional leading `'?'`, splits on `'&'`, ignores empty segments, and for each segment splits "
+            "on the first `'='` into `(key, value)` (if no `'='`, value is `\"\"`), returning zero-copy slices."
+        ),
+        reference_solution=(
+            "pub fn parse_query_pairs(query: &str) -> Vec<(&str, &str)> {\n"
+            "    let trimmed = query.strip_prefix('?').unwrap_or(query);\n"
+            "    trimmed\n"
+            "        .split('&')\n"
+            "        .filter(|seg| !seg.is_empty())\n"
+            "        .map(|seg| seg.split_once('=').unwrap_or((seg, \"\")))\n"
+            "        .collect()\n"
+            "}"
+        ),
+        test_harness=(
+            "fn main() {\n"
+            "    assert_eq!(parse_query_pairs(\"?a=1&b=two&flag&&c=3=4\"), vec![(\"a\", \"1\"), (\"b\", \"two\"), (\"flag\", \"\"), (\"c\", \"3=4\")]);\n"
+            "    assert_eq!(parse_query_pairs(\"\"), Vec::<(&str, &str)>::new());\n"
+            "    assert_eq!(parse_query_pairs(\"?\"), Vec::<(&str, &str)>::new());\n"
+            "}"
+        ),
+    ),
+    RustSystemsTask(
+        task_id="train_sys_cow_collapse_slashes",
+        category="ownership",
+        difficulty="medium",
+        prompt=(
+            "Implement `pub fn collapse_slashes<'a>(path: &'a str) -> std::borrow::Cow<'a, str>` that "
+            "collapses consecutive `'/'` characters into a single `'/'`. If `path` contains no `\"//\"`, "
+            "return `Cow::Borrowed(path)` without allocating."
+        ),
+        reference_solution=(
+            "use std::borrow::Cow;\n\n"
+            "pub fn collapse_slashes<'a>(path: &'a str) -> Cow<'a, str> {\n"
+            "    if !path.contains(\"//\") {\n"
+            "        return Cow::Borrowed(path);\n"
+            "    }\n"
+            "    let mut out = String::with_capacity(path.len());\n"
+            "    let mut prev_slash = false;\n"
+            "    for ch in path.chars() {\n"
+            "        if ch == '/' {\n"
+            "            if !prev_slash {\n"
+            "                out.push('/');\n"
+            "            }\n"
+            "            prev_slash = true;\n"
+            "        } else {\n"
+            "            out.push(ch);\n"
+            "            prev_slash = false;\n"
+            "        }\n"
+            "    }\n"
+            "    Cow::Owned(out)\n"
+            "}"
+        ),
+        test_harness=(
+            "fn main() {\n"
+            "    use std::borrow::Cow;\n"
+            "    let clean = collapse_slashes(\"/usr/local/bin\");\n"
+            "    assert!(matches!(clean, Cow::Borrowed(\"/usr/local/bin\")));\n"
+            "    let fixed = collapse_slashes(\"///a//b///c/\");\n"
+            "    assert_eq!(fixed.as_ref(), \"/a/b/c/\");\n"
+            "    assert!(matches!(fixed, Cow::Owned(_)));\n"
+            "}"
+        ),
+    ),
+    RustSystemsTask(
+        task_id="train_sys_lifetime_between_delimiters",
+        category="lifetimes",
+        difficulty="easy",
+        prompt=(
+            "Implement `pub fn extract_between(text: &str, open: char, close: char) -> Option<&str>` "
+            "returning the zero-copy substring strictly between the first occurrence of `open` and the first "
+            "subsequent occurrence of `close`, or `None` if not found."
+        ),
+        reference_solution=(
+            "pub fn extract_between(text: &str, open: char, close: char) -> Option<&str> {\n"
+            "    let (_, rest) = text.split_once(open)?;\n"
+            "    let (inner, _) = rest.split_once(close)?;\n"
+            "    Some(inner)\n"
+            "}"
+        ),
+        test_harness=(
+            "fn main() {\n"
+            "    assert_eq!(extract_between(\"fn f(x: i32) -> i32\", '(', ')'), Some(\"x: i32\"));\n"
+            "    assert_eq!(extract_between(\"a [one] [two]\", '[', ']'), Some(\"one\"));\n"
+            "    assert_eq!(extract_between(\"no close (here\", '(', ')'), None);\n"
+            "    assert_eq!(extract_between(\"empty <>\", '<', '>'), Some(\"\"));\n"
+            "}"
+        ),
+    ),
+    RustSystemsTask(
+        task_id="train_sys_error_duration_parser",
+        category="error_handling",
+        difficulty="medium",
+        prompt=(
+            "Define `#[derive(Debug, PartialEq, Eq)] pub enum DurationErr { Empty, InvalidNumber, UnknownUnit }` "
+            "implementing `std::fmt::Display` and `std::error::Error`, and implement "
+            "`pub fn parse_duration_ms(spec: &str) -> Result<u64, DurationErr>` supporting suffixes "
+            "`\"ms\"`, `\"s\"`, `\"m\"`, `\"h\"` (whitespace trimmed, checked multiplication, overflow -> `InvalidNumber`)."
+        ),
+        reference_solution=(
+            "use std::fmt;\n\n"
+            "#[derive(Debug, PartialEq, Eq)]\n"
+            "pub enum DurationErr {\n"
+            "    Empty,\n"
+            "    InvalidNumber,\n"
+            "    UnknownUnit,\n"
+            "}\n\n"
+            "impl fmt::Display for DurationErr {\n"
+            "    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n"
+            "        match self {\n"
+            "            Self::Empty => write!(f, \"empty duration\"),\n"
+            "            Self::InvalidNumber => write!(f, \"invalid number\"),\n"
+            "            Self::UnknownUnit => write!(f, \"unknown unit\"),\n"
+            "        }\n"
+            "    }\n"
+            "}\n\n"
+            "impl std::error::Error for DurationErr {}\n\n"
+            "pub fn parse_duration_ms(spec: &str) -> Result<u64, DurationErr> {\n"
+            "    let s = spec.trim();\n"
+            "    if s.is_empty() {\n"
+            "        return Err(DurationErr::Empty);\n"
+            "    }\n"
+            "    let split_idx = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());\n"
+            "    let (num_part, unit_part) = s.split_at(split_idx);\n"
+            "    if num_part.is_empty() {\n"
+            "        return Err(DurationErr::InvalidNumber);\n"
+            "    }\n"
+            "    let val: u64 = num_part.parse().map_err(|_| DurationErr::InvalidNumber)?;\n"
+            "    let mult: u64 = match unit_part {\n"
+            "        \"ms\" => 1,\n"
+            "        \"s\" => 1_000,\n"
+            "        \"m\" => 60_000,\n"
+            "        \"h\" => 3_600_000,\n"
+            "        _ => return Err(DurationErr::UnknownUnit),\n"
+            "    };\n"
+            "    val.checked_mul(mult).ok_or(DurationErr::InvalidNumber)\n"
+            "}"
+        ),
+        test_harness=(
+            "fn main() {\n"
+            "    assert_eq!(parse_duration_ms(\"250ms\"), Ok(250));\n"
+            "    assert_eq!(parse_duration_ms(\" 5s \"), Ok(5_000));\n"
+            "    assert_eq!(parse_duration_ms(\"2m\"), Ok(120_000));\n"
+            "    assert_eq!(parse_duration_ms(\"1h\"), Ok(3_600_000));\n"
+            "    assert_eq!(parse_duration_ms(\"\"), Err(DurationErr::Empty));\n"
+            "    assert_eq!(parse_duration_ms(\"10d\"), Err(DurationErr::UnknownUnit));\n"
+            "    assert_eq!(parse_duration_ms(\"abc\"), Err(DurationErr::InvalidNumber));\n"
+            "}"
+        ),
+    ),
+    RustSystemsTask(
+        task_id="train_sys_checked_rpn_eval",
+        category="error_handling",
+        difficulty="medium",
+        prompt=(
+            "Implement `pub fn eval_rpn(expr: &str) -> Result<i64, String>` evaluating whitespace-separated "
+            "Reverse Polish Notation with `+`, `-`, `*`, `/` using checked `i64` arithmetic. Return `Err` on "
+            "empty input, unknown token, stack underflow, division by zero, overflow, or leftover stack items."
+        ),
+        reference_solution=(
+            "pub fn eval_rpn(expr: &str) -> Result<i64, String> {\n"
+            "    let mut stack: Vec<i64> = Vec::new();\n"
+            "    for tok in expr.split_whitespace() {\n"
+            "        match tok {\n"
+            "            \"+\" | \"-\" | \"*\" | \"/\" => {\n"
+            "                let rhs = stack.pop().ok_or_else(|| \"underflow\".to_string())?;\n"
+            "                let lhs = stack.pop().ok_or_else(|| \"underflow\".to_string())?;\n"
+            "                let res = match tok {\n"
+            "                    \"+\" => lhs.checked_add(rhs).ok_or_else(|| \"overflow\".to_string())?,\n"
+            "                    \"-\" => lhs.checked_sub(rhs).ok_or_else(|| \"overflow\".to_string())?,\n"
+            "                    \"*\" => lhs.checked_mul(rhs).ok_or_else(|| \"overflow\".to_string())?,\n"
+            "                    \"/\" => {\n"
+            "                        if rhs == 0 {\n"
+            "                            return Err(\"div by zero\".to_string());\n"
+            "                        }\n"
+            "                        lhs.checked_div(rhs).ok_or_else(|| \"overflow\".to_string())?\n"
+            "                    }\n"
+            "                    _ => unreachable!(),\n"
+            "                };\n"
+            "                stack.push(res);\n"
+            "            }\n"
+            "            _ => {\n"
+            "                let v = tok.parse::<i64>().map_err(|_| format!(\"bad token: {tok}\"))?;\n"
+            "                stack.push(v);\n"
+            "            }\n"
+            "        }\n"
+            "    }\n"
+            "    if stack.len() != 1 {\n"
+            "        return Err(\"invalid stack depth\".to_string());\n"
+            "    }\n"
+            "    Ok(stack[0])\n"
+            "}"
+        ),
+        test_harness=(
+            "fn main() {\n"
+            "    assert_eq!(eval_rpn(\"3 4 + 2 * 7 /\"), Ok(2));\n"
+            "    assert_eq!(eval_rpn(\"5 1 2 + 4 * + 3 -\"), Ok(14));\n"
+            "    assert!(eval_rpn(\"4 0 /\").is_err());\n"
+            "    assert!(eval_rpn(\"1 +\").is_err());\n"
+            "    assert!(eval_rpn(\"1 2\").is_err());\n"
+            "    assert!(eval_rpn(\"\").is_err());\n"
+            "}"
+        ),
+    ),
+    RustSystemsTask(
+        task_id="train_sys_cidr_ipv4_parser",
+        category="systems",
+        difficulty="medium",
+        prompt=(
+            "Implement `pub struct Ipv4Cidr { pub network: u32, pub prefix: u8 }` with "
+            "`pub fn parse(s: &str) -> Result<Self, String>` (parses `\"a.b.c.d/p\"` with `p <= 32` and masks "
+            "`network` to its network address) and `pub fn contains(&self, ip: [u8; 4]) -> bool`."
+        ),
+        reference_solution=(
+            "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n"
+            "pub struct Ipv4Cidr {\n"
+            "    pub network: u32,\n"
+            "    pub prefix: u8,\n"
+            "}\n\n"
+            "impl Ipv4Cidr {\n"
+            "    fn mask_for(prefix: u8) -> u32 {\n"
+            "        if prefix == 0 {\n"
+            "            0\n"
+            "        } else {\n"
+            "            u32::MAX << (32 - u32::from(prefix))\n"
+            "        }\n"
+            "    }\n\n"
+            "    pub fn parse(s: &str) -> Result<Self, String> {\n"
+            "        let (ip_str, pre_str) = s.split_once('/').ok_or_else(|| \"missing slash\".to_string())?;\n"
+            "        let parts: Vec<&str> = ip_str.split('.').collect();\n"
+            "        if parts.len() != 4 {\n"
+            "            return Err(\"invalid ipv4\".to_string());\n"
+            "        }\n"
+            "        let mut octets = [0u8; 4];\n"
+            "        for (dst, src) in octets.iter_mut().zip(parts) {\n"
+            "            *dst = src.parse::<u8>().map_err(|_| \"bad octet\".to_string())?;\n"
+            "        }\n"
+            "        let prefix = pre_str.parse::<u8>().map_err(|_| \"bad prefix\".to_string())?;\n"
+            "        if prefix > 32 {\n"
+            "            return Err(\"prefix > 32\".to_string());\n"
+            "        }\n"
+            "        let mask = Self::mask_for(prefix);\n"
+            "        Ok(Self {\n"
+            "            network: u32::from_be_bytes(octets) & mask,\n"
+            "            prefix,\n"
+            "        })\n"
+            "    }\n\n"
+            "    pub fn contains(&self, ip: [u8; 4]) -> bool {\n"
+            "        (u32::from_be_bytes(ip) & Self::mask_for(self.prefix)) == self.network\n"
+            "    }\n"
+            "}"
+        ),
+        test_harness=(
+            "fn main() {\n"
+            "    let cidr = Ipv4Cidr::parse(\"192.168.1.42/24\").unwrap();\n"
+            "    assert!(cidr.contains([192, 168, 1, 1]));\n"
+            "    assert!(cidr.contains([192, 168, 1, 255]));\n"
+            "    assert!(!cidr.contains([192, 168, 2, 1]));\n"
+            "    let all = Ipv4Cidr::parse(\"0.0.0.0/0\").unwrap();\n"
+            "    assert!(all.contains([10, 20, 30, 40]));\n"
+            "    assert!(Ipv4Cidr::parse(\"10.0.0.1/33\").is_err());\n"
+            "}"
+        ),
+    ),
+    RustSystemsTask(
+        task_id="train_sys_generic_median_tracker",
+        category="traits",
+        difficulty="medium",
+        prompt=(
+            "Implement `pub struct RunningMedian` using two `std::collections::BinaryHeap`s (`low` max-heap "
+            "and `high` min-heap via `std::cmp::Reverse`) with `pub fn new() -> Self`, "
+            "`pub fn add(&mut self, value: i64)`, and `pub fn median(&self) -> Option<f64>` "
+            "(average of middle two elements if even count)."
+        ),
+        reference_solution=(
+            "use std::cmp::Reverse;\n"
+            "use std::collections::BinaryHeap;\n\n"
+            "#[derive(Default)]\n"
+            "pub struct RunningMedian {\n"
+            "    low: BinaryHeap<i64>,\n"
+            "    high: BinaryHeap<Reverse<i64>>,\n"
+            "}\n\n"
+            "impl RunningMedian {\n"
+            "    pub fn new() -> Self {\n"
+            "        Self::default()\n"
+            "    }\n\n"
+            "    pub fn add(&mut self, value: i64) {\n"
+            "        self.low.push(value);\n"
+            "        if let Some(top) = self.low.pop() {\n"
+            "            self.high.push(Reverse(top));\n"
+            "        }\n"
+            "        if self.high.len() > self.low.len() {\n"
+            "            if let Some(Reverse(val)) = self.high.pop() {\n"
+            "                self.low.push(val);\n"
+            "            }\n"
+            "        }\n"
+            "    }\n\n"
+            "    pub fn median(&self) -> Option<f64> {\n"
+            "        let lo = *self.low.peek()?;\n"
+            "        if self.low.len() > self.high.len() {\n"
+            "            Some(lo as f64)\n"
+            "        } else {\n"
+            "            let Reverse(hi) = *self.high.peek()?;\n"
+            "            Some((lo as f64 + hi as f64) / 2.0)\n"
+            "        }\n"
+            "    }\n"
+            "}"
+        ),
+        test_harness=(
+            "fn main() {\n"
+            "    let mut m = RunningMedian::new();\n"
+            "    assert_eq!(m.median(), None);\n"
+            "    m.add(5);\n"
+            "    assert_eq!(m.median(), Some(5.0));\n"
+            "    m.add(2);\n"
+            "    assert_eq!(m.median(), Some(3.5));\n"
+            "    m.add(10);\n"
+            "    assert_eq!(m.median(), Some(5.0));\n"
+            "    m.add(4);\n"
+            "    assert_eq!(m.median(), Some(4.5));\n"
+            "}"
+        ),
+    ),
+    RustSystemsTask(
+        task_id="train_sys_generic_stable_partition",
+        category="traits",
+        difficulty="easy",
+        prompt=(
+            "Implement `pub fn stable_partition_clone<T: Clone, F: FnMut(&T) -> bool>(items: &[T], pred: F) -> (Vec<T>, Vec<T>)` "
+            "returning `(matching, non_matching)` while preserving original relative order in both vectors."
+        ),
+        reference_solution=(
+            "pub fn stable_partition_clone<T: Clone, F: FnMut(&T) -> bool>(\n"
+            "    items: &[T],\n"
+            "    mut pred: F,\n"
+            ") -> (Vec<T>, Vec<T>) {\n"
+            "    let mut yes = Vec::new();\n"
+            "    let mut no = Vec::new();\n"
+            "    for item in items {\n"
+            "        if pred(item) {\n"
+            "            yes.push(item.clone());\n"
+            "        } else {\n"
+            "            no.push(item.clone());\n"
+            "        }\n"
+            "    }\n"
+            "    (yes, no)\n"
+            "}"
+        ),
+        test_harness=(
+            "fn main() {\n"
+            "    let words = vec![\"alpha\", \"to\", \"beta\", \"go\", \"gamma\"];\n"
+            "    let (long, short) = stable_partition_clone(&words, |w| w.len() >= 4);\n"
+            "    assert_eq!(long, vec![\"alpha\", \"beta\", \"gamma\"]);\n"
+            "    assert_eq!(short, vec![\"to\", \"go\"]);\n"
+            "}"
+        ),
+    ),
+    RustSystemsTask(
+        task_id="train_sys_trait_metric_aggregator",
+        category="traits",
+        difficulty="medium",
+        prompt=(
+            "Define `pub trait Reducer { fn push(&mut self, v: f64); fn result(&self) -> Option<f64>; }` and "
+            "implement two structs `SumReducer` and `MaxReducer` (with `Default`/`new()`) plus generic "
+            "`pub fn fold_metric<R: Reducer + Default>(values: &[f64]) -> Option<f64>`."
+        ),
+        reference_solution=(
+            "pub trait Reducer {\n"
+            "    fn push(&mut self, v: f64);\n"
+            "    fn result(&self) -> Option<f64>;\n"
+            "}\n\n"
+            "#[derive(Default)]\n"
+            "pub struct SumReducer {\n"
+            "    total: f64,\n"
+            "    count: usize,\n"
+            "}\n\n"
+            "impl SumReducer {\n"
+            "    pub fn new() -> Self {\n"
+            "        Self::default()\n"
+            "    }\n"
+            "}\n\n"
+            "impl Reducer for SumReducer {\n"
+            "    fn push(&mut self, v: f64) {\n"
+            "        self.total += v;\n"
+            "        self.count += 1;\n"
+            "    }\n"
+            "    fn result(&self) -> Option<f64> {\n"
+            "        (self.count > 0).then_some(self.total)\n"
+            "    }\n"
+            "}\n\n"
+            "#[derive(Default)]\n"
+            "pub struct MaxReducer {\n"
+            "    best: Option<f64>,\n"
+            "}\n\n"
+            "impl MaxReducer {\n"
+            "    pub fn new() -> Self {\n"
+            "        Self::default()\n"
+            "    }\n"
+            "}\n\n"
+            "impl Reducer for MaxReducer {\n"
+            "    fn push(&mut self, v: f64) {\n"
+            "        self.best = Some(match self.best {\n"
+            "            Some(cur) if cur >= v => cur,\n"
+            "            _ => v,\n"
+            "        });\n"
+            "    }\n"
+            "    fn result(&self) -> Option<f64> {\n"
+            "        self.best\n"
+            "    }\n"
+            "}\n\n"
+            "pub fn fold_metric<R: Reducer + Default>(values: &[f64]) -> Option<f64> {\n"
+            "    let mut r = R::default();\n"
+            "    for &v in values {\n"
+            "        r.push(v);\n"
+            "    }\n"
+            "    r.result()\n"
+            "}"
+        ),
+        test_harness=(
+            "fn main() {\n"
+            "    assert_eq!(fold_metric::<SumReducer>(&[1.5, 2.5, 3.0]), Some(7.0));\n"
+            "    assert_eq!(fold_metric::<MaxReducer>(&[-5.0, -2.0, -9.0]), Some(-2.0));\n"
+            "    assert_eq!(fold_metric::<SumReducer>(&[]), None);\n"
+            "    assert_eq!(fold_metric::<MaxReducer>(&[]), None);\n"
+            "}"
+        ),
+    ),
+    RustSystemsTask(
+        task_id="train_sys_iterator_run_length_groups",
+        category="traits",
+        difficulty="medium",
+        prompt=(
+            "Implement a zero-copy iterator `pub struct RunGroups<'a, T> { slice: &'a [T] }` with "
+            "`pub fn run_groups<T: PartialEq>(slice: &[T]) -> RunGroups<'_, T>` implementing "
+            "`Iterator<Item = (&'a T, usize)>` that yields consecutive equal runs as `(elem_ref, count)`."
+        ),
+        reference_solution=(
+            "pub struct RunGroups<'a, T> {\n"
+            "    slice: &'a [T],\n"
+            "}\n\n"
+            "pub fn run_groups<T: PartialEq>(slice: &[T]) -> RunGroups<'_, T> {\n"
+            "    RunGroups { slice }\n"
+            "}\n\n"
+            "impl<'a, T: PartialEq> Iterator for RunGroups<'a, T> {\n"
+            "    type Item = (&'a T, usize);\n\n"
+            "    fn next(&mut self) -> Option<Self::Item> {\n"
+            "        let first = self.slice.first()?;\n"
+            "        let count = self.slice.iter().take_while(|&x| x == first).count();\n"
+            "        self.slice = &self.slice[count..];\n"
+            "        Some((first, count))\n"
+            "    }\n"
+            "}"
+        ),
+        test_harness=(
+            "fn main() {\n"
+            "    let data = [1, 1, 2, 3, 3, 3, 1];\n"
+            "    let got: Vec<(i32, usize)> = run_groups(&data).map(|(&v, c)| (v, c)).collect();\n"
+            "    assert_eq!(got, vec![(1, 2), (2, 1), (3, 3), (1, 1)]);\n"
+            "    let empty: [u8; 0] = [];\n"
+            "    assert_eq!(run_groups(&empty).count(), 0);\n"
+            "}"
+        ),
+    ),
+    RustSystemsTask(
+        task_id="train_sys_arena_doubly_linked_list",
+        category="ownership",
+        difficulty="hard",
+        prompt=(
+            "Implement an index-based doubly linked list `pub struct ArenaList<T>` (ZERO `unsafe`) supporting "
+            "`new()`, `push_front(&mut self, val: T) -> usize`, `push_back(&mut self, val: T) -> usize`, "
+            "`remove(&mut self, idx: usize) -> Option<T>`, and `to_vec(&self) -> Vec<T>` where `T: Clone`."
+        ),
+        reference_solution=(
+            "struct Node<T> {\n"
+            "    val: Option<T>,\n"
+            "    prev: Option<usize>,\n"
+            "    next: Option<usize>,\n"
+            "}\n\n"
+            "pub struct ArenaList<T> {\n"
+            "    nodes: Vec<Node<T>>,\n"
+            "    head: Option<usize>,\n"
+            "    tail: Option<usize>,\n"
+            "}\n\n"
+            "impl<T> Default for ArenaList<T> {\n"
+            "    fn default() -> Self {\n"
+            "        Self { nodes: Vec::new(), head: None, tail: None }\n"
+            "    }\n"
+            "}\n\n"
+            "impl<T> ArenaList<T> {\n"
+            "    pub fn new() -> Self {\n"
+            "        Self::default()\n"
+            "    }\n\n"
+            "    pub fn push_front(&mut self, val: T) -> usize {\n"
+            "        let idx = self.nodes.len();\n"
+            "        let old_head = self.head;\n"
+            "        self.nodes.push(Node { val: Some(val), prev: None, next: old_head });\n"
+            "        if let Some(h) = old_head {\n"
+            "            self.nodes[h].prev = Some(idx);\n"
+            "        } else {\n"
+            "            self.tail = Some(idx);\n"
+            "        }\n"
+            "        self.head = Some(idx);\n"
+            "        idx\n"
+            "    }\n\n"
+            "    pub fn push_back(&mut self, val: T) -> usize {\n"
+            "        let idx = self.nodes.len();\n"
+            "        let old_tail = self.tail;\n"
+            "        self.nodes.push(Node { val: Some(val), prev: old_tail, next: None });\n"
+            "        if let Some(t) = old_tail {\n"
+            "            self.nodes[t].next = Some(idx);\n"
+            "        } else {\n"
+            "            self.head = Some(idx);\n"
+            "        }\n"
+            "        self.tail = Some(idx);\n"
+            "        idx\n"
+            "    }\n\n"
+            "    pub fn remove(&mut self, idx: usize) -> Option<T> {\n"
+            "        let val = self.nodes.get_mut(idx)?.val.take()?;\n"
+            "        let prev = self.nodes[idx].prev.take();\n"
+            "        let next = self.nodes[idx].next.take();\n"
+            "        if let Some(p) = prev {\n"
+            "            self.nodes[p].next = next;\n"
+            "        } else {\n"
+            "            self.head = next;\n"
+            "        }\n"
+            "        if let Some(n) = next {\n"
+            "            self.nodes[n].prev = prev;\n"
+            "        } else {\n"
+            "            self.tail = prev;\n"
+            "        }\n"
+            "        Some(val)\n"
+            "    }\n"
+            "}\n\n"
+            "impl<T: Clone> ArenaList<T> {\n"
+            "    pub fn to_vec(&self) -> Vec<T> {\n"
+            "        let mut out = Vec::new();\n"
+            "        let mut cur = self.head;\n"
+            "        while let Some(i) = cur {\n"
+            "            if let Some(ref v) = self.nodes[i].val {\n"
+            "                out.push(v.clone());\n"
+            "            }\n"
+            "            cur = self.nodes[i].next;\n"
+            "        }\n"
+            "        out\n"
+            "    }\n"
+            "}"
+        ),
+        test_harness=(
+            "fn main() {\n"
+            "    let mut list = ArenaList::new();\n"
+            "    let a = list.push_back(10);\n"
+            "    let b = list.push_back(20);\n"
+            "    let c = list.push_front(5);\n"
+            "    assert_eq!(list.to_vec(), vec![5, 10, 20]);\n"
+            "    assert_eq!(list.remove(a), Some(10));\n"
+            "    assert_eq!(list.remove(a), None);\n"
+            "    assert_eq!(list.to_vec(), vec![5, 20]);\n"
+            "    assert_eq!(list.remove(c), Some(5));\n"
+            "    assert_eq!(list.remove(b), Some(20));\n"
+            "    assert_eq!(list.to_vec(), Vec::<i32>::new());\n"
+            "}"
+        ),
+    ),
+    RustSystemsTask(
+        task_id="train_sys_sliding_window_min_subarray",
+        category="algorithms",
+        difficulty="medium",
+        prompt=(
+            "Implement `pub fn min_subarray_len_at_least(target: u64, nums: &[u64]) -> usize` returning the "
+            "minimal length of a contiguous subarray whose sum is `>= target`, or `0` if none exists (O(n) two-pointer)."
+        ),
+        reference_solution=(
+            "pub fn min_subarray_len_at_least(target: u64, nums: &[u64]) -> usize {\n"
+            "    if target == 0 {\n"
+            "        return 0;\n"
+            "    }\n"
+            "    let mut left = 0usize;\n"
+            "    let mut sum = 0u64;\n"
+            "    let mut best = usize::MAX;\n"
+            "    for (right, &x) in nums.iter().enumerate() {\n"
+            "        sum = sum.saturating_add(x);\n"
+            "        while sum >= target {\n"
+            "            best = best.min(right - left + 1);\n"
+            "            sum -= nums[left];\n"
+            "            left += 1;\n"
+            "        }\n"
+            "    }\n"
+            "    if best == usize::MAX { 0 } else { best }\n"
+            "}"
+        ),
+        test_harness=(
+            "fn main() {\n"
+            "    assert_eq!(min_subarray_len_at_least(7, &[2, 3, 1, 2, 4, 3]), 2);\n"
+            "    assert_eq!(min_subarray_len_at_least(4, &[1, 4, 4]), 1);\n"
+            "    assert_eq!(min_subarray_len_at_least(11, &[1, 1, 1, 1]), 0);\n"
+            "    assert_eq!(min_subarray_len_at_least(5, &[]), 0);\n"
+            "}"
+        ),
+    ),
+    RustSystemsTask(
+        task_id="train_sys_interval_calendar_insert",
+        category="algorithms",
+        difficulty="medium",
+        prompt=(
+            "Implement `pub fn insert_interval(intervals: &[(i32, i32)], new_iv: (i32, i32)) -> Vec<(i32, i32)>` "
+            "given sorted non-overlapping inclusive intervals `intervals`, inserting `new_iv` and merging any overlaps."
+        ),
+        reference_solution=(
+            "pub fn insert_interval(intervals: &[(i32, i32)], new_iv: (i32, i32)) -> Vec<(i32, i32)> {\n"
+            "    let mut out = Vec::with_capacity(intervals.len() + 1);\n"
+            "    let (mut ns, mut ne) = new_iv;\n"
+            "    let mut inserted = false;\n"
+            "    for &(s, e) in intervals {\n"
+            "        if e < ns {\n"
+            "            out.push((s, e));\n"
+            "        } else if s > ne {\n"
+            "            if !inserted {\n"
+            "                out.push((ns, ne));\n"
+            "                inserted = true;\n"
+            "            }\n"
+            "            out.push((s, e));\n"
+            "        } else {\n"
+            "            ns = ns.min(s);\n"
+            "            ne = ne.max(e);\n"
+            "        }\n"
+            "    }\n"
+            "    if !inserted {\n"
+            "        out.push((ns, ne));\n"
+            "    }\n"
+            "    out\n"
+            "}"
+        ),
+        test_harness=(
+            "fn main() {\n"
+            "    assert_eq!(insert_interval(&[(1, 3), (6, 9)], (2, 5)), vec![(1, 5), (6, 9)]);\n"
+            "    assert_eq!(insert_interval(&[(1, 2), (3, 5), (6, 7), (8, 10), (12, 16)], (4, 8)), vec![(1, 2), (3, 10), (12, 16)]);\n"
+            "    assert_eq!(insert_interval(&[], (5, 7)), vec![(5, 7)]);\n"
+            "}"
+        ),
+    ),
+    RustSystemsTask(
+        task_id="train_sys_weighted_union_find",
+        category="algorithms",
+        difficulty="medium",
+        prompt=(
+            "Implement `pub struct SizedDsu` with `new(n: usize) -> Self`, `find(&mut self, x: usize) -> usize`, "
+            "`union(&mut self, a: usize, b: usize) -> bool` (returns true if merged), and "
+            "`component_size(&mut self, x: usize) -> usize` (returns the size of `x`'s connected component)."
+        ),
+        reference_solution=(
+            "pub struct SizedDsu {\n"
+            "    parent: Vec<usize>,\n"
+            "    size: Vec<usize>,\n"
+            "}\n\n"
+            "impl SizedDsu {\n"
+            "    pub fn new(n: usize) -> Self {\n"
+            "        Self {\n"
+            "            parent: (0..n).collect(),\n"
+            "            size: vec![1; n],\n"
+            "        }\n"
+            "    }\n\n"
+            "    pub fn find(&mut self, mut x: usize) -> usize {\n"
+            "        while self.parent[x] != x {\n"
+            "            self.parent[x] = self.parent[self.parent[x]];\n"
+            "            x = self.parent[x];\n"
+            "        }\n"
+            "        x\n"
+            "    }\n\n"
+            "    pub fn union(&mut self, a: usize, b: usize) -> bool {\n"
+            "        let mut ra = self.find(a);\n"
+            "        let mut rb = self.find(b);\n"
+            "        if ra == rb {\n"
+            "            return false;\n"
+            "        }\n"
+            "        if self.size[ra] < self.size[rb] {\n"
+            "            std::mem::swap(&mut ra, &mut rb);\n"
+            "        }\n"
+            "        self.parent[rb] = ra;\n"
+            "        self.size[ra] += self.size[rb];\n"
+            "        true\n"
+            "    }\n\n"
+            "    pub fn component_size(&mut self, x: usize) -> usize {\n"
+            "        let r = self.find(x);\n"
+            "        self.size[r]\n"
+            "    }\n"
+            "}"
+        ),
+        test_harness=(
+            "fn main() {\n"
+            "    let mut dsu = SizedDsu::new(5);\n"
+            "    assert!(dsu.union(0, 1));\n"
+            "    assert!(dsu.union(1, 2));\n"
+            "    assert!(!dsu.union(0, 2));\n"
+            "    assert_eq!(dsu.component_size(0), 3);\n"
+            "    assert_eq!(dsu.component_size(3), 1);\n"
+            "}"
+        ),
+    ),
+    RustSystemsTask(
+        task_id="train_sys_kahn_cycle_detect",
+        category="algorithms",
+        difficulty="medium",
+        prompt=(
+            "Implement `pub fn has_directed_cycle(n: usize, edges: &[(usize, usize)]) -> bool` using Kahn's "
+            "indegree algorithm to return `true` iff the directed graph on nodes `0..n` contains at least one cycle."
+        ),
+        reference_solution=(
+            "use std::collections::VecDeque;\n\n"
+            "pub fn has_directed_cycle(n: usize, edges: &[(usize, usize)]) -> bool {\n"
+            "    let mut adj = vec![Vec::new(); n];\n"
+            "    let mut indeg = vec![0usize; n];\n"
+            "    for &(u, v) in edges {\n"
+            "        adj[u].push(v);\n"
+            "        indeg[v] += 1;\n"
+            "    }\n"
+            "    let mut q: VecDeque<usize> = indeg\n"
+            "        .iter()\n"
+            "        .enumerate()\n"
+            "        .filter_map(|(i, &d)| (d == 0).then_some(i))\n"
+            "        .collect();\n"
+            "    let mut visited = 0usize;\n"
+            "    while let Some(u) = q.pop_front() {\n"
+            "        visited += 1;\n"
+            "        for &v in &adj[u] {\n"
+            "            indeg[v] -= 1;\n"
+            "            if indeg[v] == 0 {\n"
+            "                q.push_back(v);\n"
+            "            }\n"
+            "        }\n"
+            "    }\n"
+            "    visited != n\n"
+            "}"
+        ),
+        test_harness=(
+            "fn main() {\n"
+            "    assert!(!has_directed_cycle(4, &[(0, 1), (1, 2), (0, 3), (3, 2)]));\n"
+            "    assert!(has_directed_cycle(3, &[(0, 1), (1, 2), (2, 0)]));\n"
+            "    assert!(has_directed_cycle(2, &[(1, 1)]));\n"
+            "    assert!(!has_directed_cycle(0, &[]));\n"
+            "}"
+        ),
+    ),
+    RustSystemsTask(
+        task_id="train_sys_split_mut_rotate_blocks",
+        category="ownership",
+        difficulty="easy",
+        prompt=(
+            "Implement `pub fn swap_prefix_suffix<T>(slice: &mut [T], k: usize)` that swaps the first `k` "
+            "elements with the last `k` elements in-place using `split_at_mut` (no-op if `k == 0` or `2 * k > slice.len()`)."
+        ),
+        reference_solution=(
+            "pub fn swap_prefix_suffix<T>(slice: &mut [T], k: usize) {\n"
+            "    let len = slice.len();\n"
+            "    if k == 0 || k * 2 > len {\n"
+            "        return;\n"
+            "    }\n"
+            "    let (left, rest) = slice.split_at_mut(k);\n"
+            "    let (_, right) = rest.split_at_mut(rest.len() - k);\n"
+            "    left.swap_with_slice(right);\n"
+            "}"
+        ),
+        test_harness=(
+            "fn main() {\n"
+            "    let mut a = [1, 2, 3, 4, 5];\n"
+            "    swap_prefix_suffix(&mut a, 2);\n"
+            "    assert_eq!(a, [4, 5, 3, 1, 2]);\n"
+            "    let mut b = [1, 2, 3];\n"
+            "    swap_prefix_suffix(&mut b, 2);\n"
+            "    assert_eq!(b, [1, 2, 3]);\n"
+            "}"
+        ),
+    ),
+    RustSystemsTask(
+        task_id="train_sys_fixed_deque_circular",
+        category="systems",
+        difficulty="medium",
+        prompt=(
+            "Implement `pub struct BoundedQueue<T>` backed by `Vec<Option<T>>` with `new(cap: usize) -> Self`, "
+            "`push_overwrite(&mut self, val: T) -> Option<T>` (if full and `cap > 0`, evicts and returns oldest item; "
+            "if `cap == 0`, returns `Some(val)`), `pop(&mut self) -> Option<T>`, and `len(&self) -> usize`."
+        ),
+        reference_solution=(
+            "pub struct BoundedQueue<T> {\n"
+            "    buf: Vec<Option<T>>,\n"
+            "    head: usize,\n"
+            "    len: usize,\n"
+            "}\n\n"
+            "impl<T> BoundedQueue<T> {\n"
+            "    pub fn new(cap: usize) -> Self {\n"
+            "        let mut buf = Vec::with_capacity(cap);\n"
+            "        buf.resize_with(cap, || None);\n"
+            "        Self { buf, head: 0, len: 0 }\n"
+            "    }\n\n"
+            "    pub fn len(&self) -> usize {\n"
+            "        self.len\n"
+            "    }\n\n"
+            "    pub fn is_empty(&self) -> bool {\n"
+            "        self.len == 0\n"
+            "    }\n\n"
+            "    pub fn push_overwrite(&mut self, val: T) -> Option<T> {\n"
+            "        let cap = self.buf.len();\n"
+            "        if cap == 0 {\n"
+            "            return Some(val);\n"
+            "        }\n"
+            "        if self.len == cap {\n"
+            "            let evicted = self.buf[self.head].replace(val);\n"
+            "            self.head = (self.head + 1) % cap;\n"
+            "            evicted\n"
+            "        } else {\n"
+            "            let idx = (self.head + self.len) % cap;\n"
+            "            self.buf[idx] = Some(val);\n"
+            "            self.len += 1;\n"
+            "            None\n"
+            "        }\n"
+            "    }\n\n"
+            "    pub fn pop(&mut self) -> Option<T> {\n"
+            "        if self.len == 0 {\n"
+            "            return None;\n"
+            "        }\n"
+            "        let item = self.buf[self.head].take();\n"
+            "        self.head = (self.head + 1) % self.buf.len();\n"
+            "        self.len -= 1;\n"
+            "        item\n"
+            "    }\n"
+            "}"
+        ),
+        test_harness=(
+            "fn main() {\n"
+            "    let mut q = BoundedQueue::new(2);\n"
+            "    assert_eq!(q.push_overwrite(\"a\"), None);\n"
+            "    assert_eq!(q.push_overwrite(\"b\"), None);\n"
+            "    assert_eq!(q.push_overwrite(\"c\"), Some(\"a\"));\n"
+            "    assert_eq!(q.len(), 2);\n"
+            "    assert_eq!(q.pop(), Some(\"b\"));\n"
+            "    assert_eq!(q.pop(), Some(\"c\"));\n"
+            "    assert_eq!(q.pop(), None);\n"
+            "    let mut z = BoundedQueue::new(0);\n"
+            "    assert_eq!(z.push_overwrite(9), Some(9));\n"
+            "}"
+        ),
+    ),
+    RustSystemsTask(
+        task_id="train_sys_scoped_parallel_word_counts",
+        category="concurrency",
+        difficulty="medium",
+        prompt=(
+            "Implement `pub fn parallel_count_matching(lines: &[&str], needle: &str, workers: usize) -> usize` "
+            "using `std::thread::scope` (zero `unsafe`) to count how many lines contain `needle` across up to "
+            "`workers.max(1)` threads."
+        ),
+        reference_solution=(
+            "pub fn parallel_count_matching(lines: &[&str], needle: &str, workers: usize) -> usize {\n"
+            "    if lines.is_empty() {\n"
+            "        return 0;\n"
+            "    }\n"
+            "    let chunk_size = lines.len().div_ceil(workers.max(1));\n"
+            "    std::thread::scope(|s| {\n"
+            "        let handles: Vec<_> = lines\n"
+            "            .chunks(chunk_size)\n"
+            "            .map(|chunk| {\n"
+            "                s.spawn(move || chunk.iter().filter(|&&ln| ln.contains(needle)).count())\n"
+            "            })\n"
+            "            .collect();\n"
+            "        handles.into_iter().map(|h| h.join().unwrap_or(0)).sum()\n"
+            "    })\n"
+            "}"
+        ),
+        test_harness=(
+            "fn main() {\n"
+            "    let lines = [\"rust safety\", \"borrow checker\", \"rust clippy\", \"tokio\", \"rust 2021\"];\n"
+            "    assert_eq!(parallel_count_matching(&lines, \"rust\", 3), 3);\n"
+            "    assert_eq!(parallel_count_matching(&lines, \"zig\", 2), 0);\n"
+            "    assert_eq!(parallel_count_matching(&[], \"rust\", 4), 0);\n"
+            "}"
+        ),
+    ),
+    RustSystemsTask(
+        task_id="train_sys_trie_wildcard_match",
+        category="systems",
+        difficulty="hard",
+        prompt=(
+            "Implement `pub struct WildcardDict` (lowercase ASCII a-z) with `new()`, `insert(&mut self, word: &str)`, "
+            "and `matches(&self, pattern: &str) -> bool` where `'.'` matches any single character."
+        ),
+        reference_solution=(
+            "use std::collections::BTreeMap;\n\n"
+            "#[derive(Default)]\n"
+            "struct WNode {\n"
+            "    children: BTreeMap<char, WNode>,\n"
+            "    terminal: bool,\n"
+            "}\n\n"
+            "#[derive(Default)]\n"
+            "pub struct WildcardDict {\n"
+            "    root: WNode,\n"
+            "}\n\n"
+            "impl WildcardDict {\n"
+            "    pub fn new() -> Self {\n"
+            "        Self::default()\n"
+            "    }\n\n"
+            "    pub fn insert(&mut self, word: &str) {\n"
+            "        let mut cur = &mut self.root;\n"
+            "        for ch in word.chars() {\n"
+            "            cur = cur.children.entry(ch).or_default();\n"
+            "        }\n"
+            "        cur.terminal = true;\n"
+            "    }\n\n"
+            "    fn dfs(node: &WNode, chars: &[char]) -> bool {\n"
+            "        let Some((&first, rest)) = chars.split_first() else {\n"
+            "            return node.terminal;\n"
+            "        };\n"
+            "        if first == '.' {\n"
+            "            node.children.values().any(|child| Self::dfs(child, rest))\n"
+            "        } else {\n"
+            "            node.children.get(&first).is_some_and(|child| Self::dfs(child, rest))\n"
+            "        }\n"
+            "    }\n\n"
+            "    pub fn matches(&self, pattern: &str) -> bool {\n"
+            "        let chars: Vec<char> = pattern.chars().collect();\n"
+            "        Self::dfs(&self.root, &chars)\n"
+            "    }\n"
+            "}"
+        ),
+        test_harness=(
+            "fn main() {\n"
+            "    let mut d = WildcardDict::new();\n"
+            "    d.insert(\"bad\");\n"
+            "    d.insert(\"dad\");\n"
+            "    d.insert(\"mad\");\n"
+            "    assert!(!d.matches(\"pad\"));\n"
+            "    assert!(d.matches(\"bad\"));\n"
+            "    assert!(d.matches(\".ad\"));\n"
+            "    assert!(d.matches(\"b..\"));\n"
+            "    assert!(!d.matches(\"b.\"));\n"
+            "}"
+        ),
+    ),
+    RustSystemsTask(
+        task_id="train_sys_balanced_bracket_pairs",
+        category="algorithms",
+        difficulty="easy",
+        prompt=(
+            "Implement `pub fn is_balanced_brackets(s: &str) -> bool` checking matching `()`, `[]`, `{}` "
+            "while ignoring all non-bracket characters."
+        ),
+        reference_solution=(
+            "pub fn is_balanced_brackets(s: &str) -> bool {\n"
+            "    let mut stack = Vec::new();\n"
+            "    for ch in s.chars() {\n"
+            "        match ch {\n"
+            "            '(' => stack.push(')'),\n"
+            "            '[' => stack.push(']'),\n"
+            "            '{' => stack.push('}'),\n"
+            "            ')' | ']' | '}' if stack.pop() != Some(ch) => return false,\n"
+            "            _ => {}\n"
+            "        }\n"
+            "    }\n"
+            "    stack.is_empty()\n"
+            "}"
+        ),
+        test_harness=(
+            "fn main() {\n"
+            "    assert!(is_balanced_brackets(\"fn f(a: [i32; 2]) { a[0] }\"));\n"
+            "    assert!(!is_balanced_brackets(\"([)]\"));\n"
+            "    assert!(!is_balanced_brackets(\"(((\"));\n"
+            "    assert!(is_balanced_brackets(\"\"));\n"
+            "}"
+        ),
+    ),
+    RustSystemsTask(
+        task_id="train_sys_btree_topk_scores",
+        category="algorithms",
+        difficulty="medium",
+        prompt=(
+            "Implement `pub fn top_k_students(scores: &[(&str, i32)], k: usize) -> Vec<String>` aggregating "
+            "total scores per student name and returning the top `k` names ordered by descending total score, "
+            "breaking ties lexicographically ascending by name."
+        ),
+        reference_solution=(
+            "use std::collections::BTreeMap;\n\n"
+            "pub fn top_k_students(scores: &[(&str, i32)], k: usize) -> Vec<String> {\n"
+            "    let mut totals: BTreeMap<&str, i64> = BTreeMap::new();\n"
+            "    for &(name, pts) in scores {\n"
+            "        *totals.entry(name).or_insert(0) += i64::from(pts);\n"
+            "    }\n"
+            "    let mut ranked: Vec<(&str, i64)> = totals.into_iter().collect();\n"
+            "    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));\n"
+            "    ranked.into_iter().take(k).map(|(name, _)| name.to_string()).collect()\n"
+            "}"
+        ),
+        test_harness=(
+            "fn main() {\n"
+            "    let data = [(\"bob\", 10), (\"alice\", 15), (\"bob\", 5), (\"cara\", 15)];\n"
+            "    assert_eq!(top_k_students(&data, 2), vec![\"alice\", \"bob\"]);\n"
+            "    assert_eq!(top_k_students(&data, 5), vec![\"alice\", \"bob\", \"cara\"]);\n"
+            "    assert_eq!(top_k_students(&data, 0), Vec::<String>::new());\n"
+            "}"
+        ),
+    ),
 )

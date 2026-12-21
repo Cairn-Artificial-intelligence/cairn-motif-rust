@@ -486,7 +486,7 @@ def run_local_quantization_retention_eval(
     )
     mon = PeakGpuMemoryMonitor(interval_sec=0.5)
     mon.start()
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     trace_path = out_dir / f"cairn_trace_{quant_label.lower()}.jsonl"

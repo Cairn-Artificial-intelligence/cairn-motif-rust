@@ -123,3 +123,17 @@ Measured **headless** via `llama.cpp b13559` (`CUDA 13.5`, `sm_86`, `llama-serve
 1. **`Q6_K` Is the Clear Default for `3B` Systems Rust Even on `4 GB VRAM`:** Thanks to `Qwen2.5-Coder-3B`'s lean `2 KV heads` (`36 KiB/tok` FP16 → `76 MiB` measured delta from `4K → 8K` in `Q8_0` KV), `motif-rust-3b-Q6_K.gguf` (`2.36 GiB`) fits **100% inside 4096 MiB VRAM** (`3477 MiB` peak, `618 MiB` free headroom, **`0.0 MiB` Windows Shared GPU spillover**) at **`61.4–76.4 tok/s`** (`4.5×–5.7×` faster than cloud T4 FP16).
 2. **Systems Rust Quantization Sensitivity:** On complex `250+`-token trait/lifetime synthesis (`Cairn Systems`), `Q4_K_M` loses `-14.2 pp` Compile@1 (`57.1% → 42.9%`) and drops Pass@1 (`9.5% → 4.8%`), whereas `Q6_K` completely eliminates quantization loss (`66.7%` Compile@1, `38.1%` ClippyClean, `14.3%` Pass@1) and hits `100.0%` Compile@1 / `90.0%` Pass@1 on blind `MultiPL-E [0..29]`. *(Note on `*`: `+3.3 pp` = 1 task on `N=30`, attributable to greedy tie-breaking differences between `llama.cpp CUDA sm_86` and `PyTorch Turing FP16` kernels — not an assertion that quantization inherently creates knowledge.)*
 3. **N-gram Speculation Validated Empirically:** `llama.cpp b13559` `--spec-type ngram-simple` (`n=4, m=16`) adds **`0 MiB` VRAM overhead**, speeds up even from-scratch generation slightly (`+3.5%–3.9%` at `14.0%` accept), and boosts Rust refactoring by **`+24.6%–25.9%`** (`61.4 → 76.4 tok/s` on `Q6_K`; `76.8 → 96.7 tok/s` on `Q4_K_M` at `32.6%` accept).
+
+---
+
+## 7. Second External Standard Benchmark: `SYSUSELab/RustEvo2` (`N = 50` Verified Stdlib Tasks, 100% Blind) & `v2` Systems Repair Pipeline
+
+To verify out-of-distribution generalization to **real Rust stdlib API evolution** (never seen in SFT or RLVR), we integrated `SYSUSELab/RustEvo2` (`src/motif_rust/rustevo2.py`, filtering dataset `"INCORRECT CODE"` sentinels and pre-verifying solvability on `rustc 1.98.0 --test`) and evaluated both quantized releases locally on `RTX 3050m 4 GB` (`8K Q8_0 KV`, `temp=0.0`, `repair_turns=1`):
+
+| Quantization | N | Compile@1 | Raw Pass@1 | Pass@1+R1 | BC Err% | Type/Trait% | Avg Toks | Decode (`RTX 3050m`) | Peak VRAM | Shared Δ |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`Motif-Rust-3B` (`Q6_K`, `2.36 GiB`)** | 50 | **74.0%** (`37/50`) | **66.0%** (`33/50`) | **74.0%** (`37/50`, `+8.0`) | **4.0%** | **16.0%** | **46.4** | **61.2 tok/s** | `3467 MiB` | **0.0 MiB** ✅ |
+| `Motif-Rust-3B` (`Q4_K_M`, `1.80 GiB`) | 50 | 70.0% (`35/50`) | 62.0% (`31/50`) | 72.0% (`36/50`, `+10.0`) | **4.0%** | 20.0% | 47.7 | **76.3 tok/s** | `2889 MiB` | **0.0 MiB** ✅ |
+
+- **Universal `Q6_K > Q4_K_M` Finding Confirmed Across All 3 Benchmarks:** `Q6_K` outperforms `Q4_K_M` by **`+4.0 pp`** on `RustEvo2` (`66.0%` vs `62.0%`), **`+6.7 pp`** on `MultiPL-E [0..29]` (`90.0%` vs `83.3%`), and **`+23.8 pp`** Compile@1 on `Cairn Systems` (`66.7%` vs `42.9%`) — while fitting 100% on-GPU inside `4 GB VRAM` with `0.0 MiB` Windows Shared spillover.
+- **`Motif-Rust-3B v2` Systems Repair Pipeline Ready:** Expanded disjoint Rust Systems training bank **`20 → 41`** tasks (all `41/41` verified `0`-warning Clippy clean, `0` overlap with the 21 blind eval tasks; `11/11` pytest passing), mined **`78` verified SFT trajectories** (`41` direct 0-warning references + `37` real `Motif-Rust-3B Q6_K` failure/panic → verified fix pairs in `data/v2_systems_repair.jsonl`), and added `--repair-jsonl` interleaving + clean PEFT `unload()` into `scripts/train_sft_strandset.py` ready for `v2` GPU training.

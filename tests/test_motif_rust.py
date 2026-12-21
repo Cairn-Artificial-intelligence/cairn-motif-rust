@@ -351,13 +351,13 @@ def test_stage_c_quantization_retention_and_cairn_trace_v1(tmp_path):
 
 
 @pytest.mark.skipif(not HAS_RUSTC, reason="rustc not installed")
-def test_all_20_disjoint_systems_train_tasks_compile_clippy_clean_and_pass():
+def test_all_40_disjoint_systems_train_tasks_compile_clippy_clean_and_pass():
     from motif_rust.train_systems_tasks import TRAIN_SYSTEMS_TASKS
 
-    assert len(TRAIN_SYSTEMS_TASKS) == 20
+    assert len(TRAIN_SYSTEMS_TASKS) >= 40
     eval_ids = {t.task_id for t in RUST_SYSTEMS_TASKS}
     train_ids = {t.task_id for t in TRAIN_SYSTEMS_TASKS}
-    assert len(train_ids) == 20
+    assert len(train_ids) == len(TRAIN_SYSTEMS_TASKS)
     assert eval_ids.isdisjoint(train_ids), "Train systems tasks must be 100% disjoint from blind eval!"
 
     items = []
@@ -380,3 +380,37 @@ def test_all_20_disjoint_systems_train_tasks_compile_clippy_clean_and_pass():
         if not (r.compiled and r.passed_tests and r.clippy_clean and r.anti_cheat_clean)
     ]
     assert not failures, f"Disjoint train systems task failures: {failures}"
+
+
+@pytest.mark.skipif(not HAS_RUSTC, reason="rustc not installed")
+def test_rustevo2_verifier_and_sentinel_filtering():
+    from motif_rust.rustevo2 import RustEvo2Task, verify_rustevo2_candidate
+
+    task = RustEvo2Task(
+        task_idx=1,
+        query="Check whether a CStr is empty.",
+        function_signature="fn is_c_string_empty(c_str: &std::ffi::CStr) -> bool",
+        reference_code="fn is_c_string_empty(c_str: &std::ffi::CStr) -> bool { c_str.is_empty() }",
+        test_program=(
+            "#[cfg(test)]\nmod tests {\n"
+            "    use std::ffi::CString;\n"
+            "    use super::is_c_string_empty;\n"
+            "    #[test]\n"
+            "    fn test_basic() {\n"
+            "        assert!(is_c_string_empty(CString::new(\"\").unwrap().as_c_str()));\n"
+            "        assert!(!is_c_string_empty(CString::new(\"hi\").unwrap().as_c_str()));\n"
+            "    }\n"
+            "}\n"
+        ),
+    )
+    ok = verify_rustevo2_candidate(
+        task,
+        "```rust\nfn is_c_string_empty(c_str: &std::ffi::CStr) -> bool { c_str.is_empty() }\nfn main() {}\n```",
+    )
+    assert ok.compiled and ok.passed_tests and ok.failure_mode == "passed"
+
+    bad = verify_rustevo2_candidate(
+        task,
+        "```rust\nfn is_c_string_empty(_c_str: &std::ffi::CStr) -> bool { false }\n```",
+    )
+    assert bad.compiled and not bad.passed_tests and bad.failure_mode == "test_fail"

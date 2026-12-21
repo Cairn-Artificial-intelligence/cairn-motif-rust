@@ -244,6 +244,8 @@ def main() -> int:
     p.add_argument("--dev-limit", type=int, default=16)
     p.add_argument("--merge-top-k", type=int, default=2, help="Average top-K Pass@1 LoRA checkpoints (>=2)")
     p.add_argument("--eval-after", action="store_true", help="Run full blind eval on adapter_final after SFT")
+    p.add_argument("--repair-jsonl", default=None, help="Optional JSONL of verified Systems repair pairs (Motif-Rust v2)")
+    p.add_argument("--repair-every", type=int, default=4, help="Interleave 1 repair trajectory every N Strandset samples")
     p.add_argument("--load-in-4bit", action="store_true")
     p.add_argument("--seed", type=int, default=42)
     args = p.parse_args()
@@ -355,7 +357,27 @@ def main() -> int:
             flush=True,
         )
 
-    stream = stream_strandset_sft_pairs(max_samples=args.max_samples, seed=args.seed)
+    base_stream = stream_strandset_sft_pairs(max_samples=args.max_samples, seed=args.seed)
+    repair_items: list[dict[str, Any]] = []
+    if args.repair_jsonl and Path(args.repair_jsonl).exists():
+        repair_items = [
+            json.loads(ln)
+            for ln in Path(args.repair_jsonl).read_text(encoding="utf-8").splitlines()
+            if ln.strip()
+        ]
+        print(f"[sft] Loaded {len(repair_items)} verified v2 Systems repair trajectories from {args.repair_jsonl}", flush=True)
+
+    def _interleaved_stream():
+        r_idx = 0
+        count = 0
+        for item in base_stream:
+            yield item
+            count += 1
+            if repair_items and args.repair_every > 0 and count % args.repair_every == 0:
+                yield repair_items[r_idx % len(repair_items)]
+                r_idx += 1
+
+    stream = _interleaved_stream()
     metrics_path = out_dir / "sft_metrics.jsonl"
     model.train()
     t0 = time.perf_counter()
@@ -456,7 +478,9 @@ def main() -> int:
             merged_dir = out_dir / f"adapter_merged_top{len(top_dirs)}"
             average_lora_checkpoints(top_dirs, merged_dir)
             print(f"[merge] Averaged top-{len(top_dirs)} Pass@1 LoRA checkpoints -> {merged_dir.name}", flush=True)
-            # Re-evaluate merged LoRA on the same dev slice
+            # Cleanly unload training LoRA before attaching merged LoRA (avoids duplicate PEFT config warning)
+            if hasattr(model, "unload"):
+                base_model = model.unload()
             del model
             gc.collect()
             if torch.cuda.is_available():
