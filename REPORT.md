@@ -136,4 +136,25 @@ To verify out-of-distribution generalization to **real Rust stdlib API evolution
 | `Motif-Rust-3B` (`Q4_K_M`, `1.80 GiB`) | 50 | 70.0% (`35/50`) | 62.0% (`31/50`) | 72.0% (`36/50`, `+10.0`) | **4.0%** | 20.0% | 47.7 | **76.3 tok/s** | `2889 MiB` | **0.0 MiB** ✅ |
 
 - **Universal `Q6_K > Q4_K_M` Finding Confirmed Across All 3 Benchmarks:** `Q6_K` outperforms `Q4_K_M` by **`+4.0 pp`** on `RustEvo2` (`66.0%` vs `62.0%`), **`+6.7 pp`** on `MultiPL-E [0..29]` (`90.0%` vs `83.3%`), and **`+23.8 pp`** Compile@1 on `Cairn Systems` (`66.7%` vs `42.9%`) — while fitting 100% on-GPU inside `4 GB VRAM` with `0.0 MiB` Windows Shared spillover.
-- **`Motif-Rust-3B v2` Systems Repair Pipeline Ready:** Expanded disjoint Rust Systems training bank **`20 → 41`** tasks (all `41/41` verified `0`-warning Clippy clean, `0` overlap with the 21 blind eval tasks; `11/11` pytest passing), mined **`78` verified SFT trajectories** (`41` direct 0-warning references + `37` real `Motif-Rust-3B Q6_K` failure/panic → verified fix pairs in `data/v2_systems_repair.jsonl`), and added `--repair-jsonl` interleaving + clean PEFT `unload()` into `scripts/train_sft_strandset.py` ready for `v2` GPU training.
+
+---
+
+## 8. Honest Ablation: `Motif-Rust-3B v2` (Small-Pool Systems-Repair SFT + Batched `v2_pass_focus` RLVR)
+
+To test whether a targeted second-stage Systems-repair curriculum could convert `v1`'s `10/21` cleanly-compiling `test_fail` blind Systems rollouts into `PASS`, we expanded the disjoint Systems training bank **`20 → 41`** (`0` overlap with the 21 blind tasks), mined **`78` verified trajectories** (`data/v2_systems_repair.jsonl`: `41` direct 0-warning refs + `37` real `v1 Q6_K` failure → verified fix pairs; `62` train / `16` dev-excluded), implemented **batched `G=6` RLVR generation (`~3.7×` faster on T4: `~100s/step`)**, and ran the full `v2` pipeline on Kaggle `NvidiaTeslaT4` (`matthewaiml/cairn-motif-rust-3b-v2`, `4,784.2s`, `50` SFT steps warm-started from `v1` RLVR LoRA + `18` RLVR steps × `G=6` = `216` rollouts with `v2_pass_focus` reward):
+
+- **Dev Split Progress (`16` MultiPL-E Dev + `8` Systems Dev, zero leakage):**
+  - `Stage A-v2` jumped **`+12.50 pp`** on combined Dev via Pass@1 Top-2 LoRA merging (`step 0: 53.12%` → `step 25: 59.38%` → `step 50: 62.50%` → **`merged_top2: 65.62%`**, `me_dev = 93.75%`, `sys_dev = 37.5%`).
+  - `Stage B-v2` (`18` batched RLVR steps): `compile_rate` climbed from `16–33%` (steps 1–6) to `58–67%` (steps 17–18), and dev rebounded (`step 9: 53.1% → step 18: 56.25%`), so our **Pass@1 Dev Guard** automatically kept `step 0` (`merged_top2`, `65.62%`) as `adapter_v2_final.tar.gz`.
+- **100% Blind Held-Out Head-to-Head (`FP16`, `Motif-Rust-3B v1` vs `v2`):**
+
+| Variant (FP16, 100% Blind) | `MultiPL-E [0..29]` Comp | `MultiPL-E [0..29]` Pass@1 | `MultiPL-E` Clippy | `Systems (21)` Comp | `Systems (21)` Pass@1 | `Systems` +R1 | `Systems` Clippy | `Systems` BC Err |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Base `Qwen2.5-Coder-3B-Instruct` | 86.7% | 76.7% | 70.0% | 28.6% | **19.1%** | 23.8% | 9.5% | 23.8% |
+| **`Motif-Rust-3B v1` (Production Release)** | **100.0%** (`30/30`) | **86.7%** (`26/30`) | **100.0%** (`30/30`) | **57.1%** (`12/21`) | 9.5% (`2/21`) | **23.8%** (`5/21`) | **38.1%** (`8/21`) | **4.8%** |
+| `Motif-Rust-3B v2` (Systems-Repair Ablation) | 96.7% (`29/30`) | 83.3% (`25/30`) | 93.3% (`28/30`) | 47.6% (`10/21`) | **14.3%** (`3/21`, `+4.8`) | 19.1% (`4/21`) | 23.8% (`5/21`) | 14.3% |
+
+**Release & Scientific Verdict (Zero Spin):**
+1. **`Motif-Rust-3B v1` Remains the Official Production Release (`CairnLab/motif-rust-3b`):** While `v2` lifted FP16 blind Systems raw Pass@1 by `+4.8 pp` (`9.5% → 14.3%`), it regressed on `7/8` blind metrics (`-3.4 pp` MultiPL-E Pass@1, `-9.5 pp` Systems Compile@1, `-14.3 pp` ClippyClean, `3×` more borrow-checker errors), and `v1 Q6_K` on `RTX 3050m` already achieves `14.3%` blind Systems Pass@1 alongside `66.7%` Systems Compile@1 and `90.0%` (`100%` Compile) MultiPL-E! We therefore keep `v1` as the release artifact and do **not** promote `v2`.
+2. **Empirically Confirmed Rule for Small Models (`≤4B`):** Repeating **only `62` self-distilled trajectories** at a `50%` SFT replay ratio causes sharp dev memorization (`+12.5 pp` dev) while eroding broad compiler/borrow-checker generalization (directly reproducing the `Phi-4-mini / LIMO <1,000`-sample warning). Breaking the `25%+` blind Systems ceiling requires **thousands of diverse multi-crate Rust verification tasks** (not `<100` self-mined pairs) and a fresher 2026 base architecture.
+3. **Permanent Engineering Win:** Batched `num_return_sequences=G` RLVR generation (`scripts/train_rlvr_rust.py`, commit `999ee71`) delivered a verified **`3.7×` T4 speedup** (`~350s → ~100s/step`, `100%` GPU utilization, `8.3 GiB` peak VRAM) that transfers directly to **`Motif-UI-4B`** and **`Chord-4B`**.

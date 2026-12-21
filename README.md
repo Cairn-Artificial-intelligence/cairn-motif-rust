@@ -14,8 +14,9 @@
 - **100% Blind `MultiPL-E [0..29]` (`N = 30`):** **`86.7%` Pass@1** (`+10.0 pp` vs Base, `+23.4 pp` vs `Qwen3.5-4B` & `MiniCPM5-2B`), **`100.0%` (`30/30`) Compile@1 & ClippyClean**.
 - **100% Blind `Cairn Rust Systems` (`N = 21`):** **`2.0×` Compile@1** (`28.6% → 57.1%`), **`4.0×` ClippyClean** (`9.5% → 38.1%`), **`5×` fewer borrow-checker errors** (`23.8% → 4.8%`).
 - **4 GB VRAM Consumer Verification (`NVIDIA RTX 3050m 4 GB`, Windows 10, `llama.cpp b13559 CUDA 13.5`, `Tokenization Parity 3/3 PASS`, `0.0 MiB` Windows Shared GPU spillover):**
-  - **`Q6_K` (`2.36 GiB`, Recommended Quality Default):** **`90.0%`** Blind `MultiPL-E [0..29]` Pass@1 (`100.0%` Compile@1, `QR_q = 103.8%`), **`66.7%`** Blind Systems Compile@1 (`2.33×` Base), **`61.4 tok/s`** (`76.4 tok/s` refactoring w/ `ngram-simple`), `3477 MiB` Peak VRAM (`+2683 MiB` Δ, `0.0 MiB` Shared Δ).
-  - **`Q4_K_M` (`1.80 GiB`, Ultra-Light / Multitasking):** **`83.3%`** Blind `MultiPL-E [0..29]` Pass@1 (`96.7%` Compile@1, `QR_q = 96.2%`), **`76.8 tok/s`** (`96.7 tok/s` refactoring w/ `ngram-simple`), `2897 MiB` Peak VRAM (`+2104 MiB` Δ, `0.0 MiB` Shared Δ).
+  - **`Q6_K` (`2.36 GiB`, Recommended Quality Default):** **`90.0%`** Blind `MultiPL-E [0..29]` Pass@1 (`100.0%` Compile@1, `QR_q = 103.8%`), **`66.7%`** Blind Systems Compile@1 (`2.33×` Base), **`66.0%` Raw / `74.0%` +R1** Blind `SYSUSELab/RustEvo2 (50)`, **`61.4 tok/s`** (`76.4 tok/s` refactoring w/ `ngram-simple`), `3477 MiB` Peak VRAM (`+2683 MiB` Δ, `0.0 MiB` Shared Δ).
+  - **`Q4_K_M` (`1.80 GiB`, Ultra-Light / Multitasking):** **`83.3%`** Blind `MultiPL-E [0..29]` Pass@1 (`96.7%` Compile@1, `QR_q = 96.2%`), **`62.0%` Raw / `72.0%` +R1** Blind `RustEvo2 (50)`, **`76.8 tok/s`** (`96.7 tok/s` refactoring w/ `ngram-simple`), `2897 MiB` Peak VRAM (`+2104 MiB` Δ, `0.0 MiB` Shared Δ).
+- **Honest `v2` Ablation Result:** Small-pool (`62` self-mined Systems trajectories @ 50% SFT replay + `18×G=6` batched RLVR, `3.7×` T4 speedup) lifted FP16 blind Systems Pass@1 (`9.5% → 14.3%`) and Dev (`+12.5 pp`), but regressed on `7/8` blind metrics (`MultiPL-E` `86.7% → 83.3%`, Systems Comp `57.1% → 47.6%`, BC Err `4.8% → 14.3%`). **`v1` strictly remains the production release** — see Section 8 of [`REPORT.md`](REPORT.md).
 
 ## Why `Motif-Rust`?
 
