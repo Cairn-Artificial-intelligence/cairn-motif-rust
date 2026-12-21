@@ -40,8 +40,11 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from motif_rust.datasets import MultiPLERustTask, load_multiple_e_humaneval_rs  # noqa: E402
+from motif_rust.tasks import RustSystemsTask  # noqa: E402
+from motif_rust.train_systems_tasks import TRAIN_SYSTEMS_TASKS  # noqa: E402
 from motif_rust.verifier import (  # noqa: E402
     stitch_multiple_e_rust,
+    stitch_standalone_rust,
     verify_batch_parallel,
     verify_rust_source,
 )
@@ -153,10 +156,11 @@ def build_top_entropy_mask(entropies: Any, resp_mask: Any, *, quantile: float = 
     return he
 
 
-def _render_prompt(tokenizer: Any, task: MultiPLERustTask) -> str:
+def _render_prompt(tokenizer: Any, task: MultiPLERustTask | RustSystemsTask) -> str:
+    user_msg = task.format_instruct_prompt() if isinstance(task, MultiPLERustTask) else task.format_user_prompt()
     msgs = [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": task.format_instruct_prompt()},
+        {"role": "user", "content": user_msg},
     ]
     if hasattr(tokenizer, "apply_chat_template") and getattr(tokenizer, "chat_template", None):
         try:
@@ -167,14 +171,25 @@ def _render_prompt(tokenizer: Any, task: MultiPLERustTask) -> str:
             )
         except TypeError:
             return str(tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True))
-    return f"SYSTEM:\n{SYSTEM_PROMPT}\n\nUSER:\n{task.format_instruct_prompt()}\n\nASSISTANT:\n"
+    return f"SYSTEM:\n{SYSTEM_PROMPT}\n\nUSER:\n{user_msg}\n\nASSISTANT:\n"
 
 
 def _resolve_init_adapter(spec: str | None) -> str | None:
-    """Resolve an init adapter from a local directory, .tar.gz archive, or HF repo ID."""
+    """Resolve an init adapter from a local directory, .tar.gz archive, Kaggle input search, or HF repo ID."""
     if not spec:
         return None
     p = Path(spec)
+    if not p.exists() and (spec == "auto_kaggle" or spec.startswith("/kaggle/input")):
+        kaggle_in = Path("/kaggle/input")
+        if kaggle_in.exists():
+            # Prefer extracted adapter_final/adapter_config.json, else adapter_final.tar.gz
+            for cfg in sorted(kaggle_in.rglob("adapter_final/adapter_config.json")):
+                print(f"[rlvr] Auto-discovered Kaggle adapter directory: {cfg.parent}", flush=True)
+                return str(cfg.parent)
+            for tgz in sorted(kaggle_in.rglob("adapter_final.tar.gz")):
+                print(f"[rlvr] Auto-discovered Kaggle adapter tarball: {tgz}", flush=True)
+                p = tgz
+                break
     if p.exists() and p.is_file() and (p.name.endswith(".tar.gz") or p.name.endswith(".tgz")):
         extract_root = Path("/tmp/cairn_init_adapter")
         if extract_root.exists():
@@ -366,6 +381,12 @@ def main() -> int:
     p.add_argument("--dev-offset", type=int, default=30, help="Disjoint MultiPL-E dev start (0..29 stays blind test)")
     p.add_argument("--dev-limit", type=int, default=16)
     p.add_argument("--train-offset", type=int, default=46, help="Disjoint MultiPL-E RLVR train start (46..155 = 110 tasks)")
+    p.add_argument(
+        "--systems-ratio",
+        type=float,
+        default=0.5,
+        help="Fraction of prompts per RLVR step drawn from the 20 disjoint Rust systems training tasks (0.0..1.0)",
+    )
     p.add_argument("--eval-every-steps", type=int, default=20, help="Periodic dev Pass@1 checkpointing (0=off)")
     p.add_argument("--eval-after", action="store_true", help="Run blind held-out eval on adapter_final after RLVR")
     p.add_argument("--seed", type=int, default=42)
@@ -381,16 +402,18 @@ def main() -> int:
 
     # Strict 3-way zero-leakage split:
     # [0..29] + 21 Cairn Systems = blind test; [dev_offset..dev_offset+dev_limit-1] = dev; [train_offset..155] = RL train
-    train_tasks = load_multiple_e_humaneval_rs(offset=args.train_offset)
-    if not train_tasks:
+    train_me_tasks = load_multiple_e_humaneval_rs(offset=args.train_offset)
+    train_sys_tasks = list(TRAIN_SYSTEMS_TASKS)
+    if not train_me_tasks:
         raise RuntimeError("No MultiPL-E Rust training tasks loaded.")
     dev_tasks: list[MultiPLERustTask] = []
     if args.eval_every_steps > 0:
         dev_tasks = load_multiple_e_humaneval_rs(offset=args.dev_offset, limit=args.dev_limit)
     print(
         f"[rlvr] algo={args.algo} phase={args.reward_phase} mgpo={use_mgpo} | "
-        f"train={len(train_tasks)} tasks (offset={args.train_offset}), dev={len(dev_tasks)} tasks "
-        f"(offset={args.dev_offset}); blind test=[0..29] + 21 Cairn Systems.",
+        f"train={len(train_me_tasks)} MultiPL-E (offset={args.train_offset}) + {len(train_sys_tasks)} disjoint Systems "
+        f"(systems_ratio={args.systems_ratio}), dev={len(dev_tasks)} tasks (offset={args.dev_offset}); "
+        "blind test=[0..29] + 21 Cairn Systems.",
         flush=True,
     )
 
@@ -495,7 +518,13 @@ def main() -> int:
             if hasattr(model, "config"):
                 model.config.use_cache = True
 
-            chosen = random.sample(train_tasks, k=min(args.prompts_per_step, len(train_tasks)))
+            chosen: list[MultiPLERustTask | RustSystemsTask] = []
+            n_sys = int(round(args.prompts_per_step * min(max(args.systems_ratio, 0.0), 1.0)))
+            n_me = max(0, args.prompts_per_step - n_sys)
+            if n_sys > 0:
+                chosen.extend(random.sample(train_sys_tasks, k=min(n_sys, len(train_sys_tasks))))
+            if n_me > 0:
+                chosen.extend(random.sample(train_me_tasks, k=min(n_me, len(train_me_tasks))))
             groups: list[RolloutGroup] = []
             for t_idx, task in enumerate(chosen):
                 p_str = _render_prompt(tok, task)
@@ -516,16 +545,21 @@ def main() -> int:
                     ents_list.append(g_ents)
                     texts.append(g_txt)
 
-                # Parallel real rustc verification across all G candidates!
+                # Parallel real rustc/clippy verification across all G candidates!
                 batch_items = []
                 for g_idx, txt in enumerate(texts):
-                    full_src, ext = stitch_multiple_e_rust(task.prompt, txt, task.tests)
+                    if isinstance(task, MultiPLERustTask):
+                        full_src, ext = stitch_multiple_e_rust(task.prompt, txt, task.tests)
+                        use_clippy = False
+                    else:
+                        full_src, ext = stitch_standalone_rust(txt, task.test_harness)
+                        use_clippy = True
                     batch_items.append(
                         {
                             "task_id": task.task_id,
                             "full_source": full_src,
                             "extracted_code": ext,
-                            "use_clippy": False,
+                            "use_clippy": use_clippy,
                             "total_tokens": len(r_ids_list[g_idx]),
                             "length_penalty": length_penalty,
                         }

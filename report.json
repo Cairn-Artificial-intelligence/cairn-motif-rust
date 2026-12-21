@@ -137,5 +137,38 @@
     }
   ],
   "selected_base": "Qwen/Qwen2.5-Coder-3B-Instruct",
-  "post_training_results": []
+  "post_training_results": [
+    {
+      "stage": "stage_a_sft_strandset",
+      "model": "Motif-Rust-3B-SFT",
+      "base_model": "Qwen/Qwen2.5-Coder-3B-Instruct",
+      "selected_checkpoint": "adapter_step_0200",
+      "dev_selection_pass_pct": 81.25,
+      "dev_selection_compile_pct": 100.0,
+      "elapsed_sec": 5681.57,
+      "kaggle_kernel": "matthewaiml/cairn-motif-rust-3b-sft",
+      "by_suite": {
+        "multiple_e_humaneval_rs": {
+          "n": 30,
+          "compile_at_1_pct": 96.67,
+          "pass_at_1_pct": 86.67,
+          "pass_at_1_repair_pct": 90.0,
+          "clippy_clean_pct": 96.67,
+          "borrow_checker_err_pct": 0.0,
+          "mean_tokens": 54.0,
+          "mean_entropy": 0.196
+        },
+        "cairn_systems": {
+          "n": 21,
+          "compile_at_1_pct": 52.38,
+          "pass_at_1_pct": 9.52,
+          "pass_at_1_repair_pct": 23.81,
+          "clippy_clean_pct": 23.81,
+          "borrow_checker_err_pct": 4.76,
+          "mean_tokens": 245.9,
+          "mean_entropy": 0.194
+        }
+      }
+    }
+  ]
 }

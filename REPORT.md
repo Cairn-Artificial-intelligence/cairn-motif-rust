@@ -1,6 +1,6 @@
 # CAIRN-TR-2026-03 — `Motif-Rust`: Compiler-Verified Compact Rust Specialists (`2B–4B`)
 
-**Status:** Active (4/4 Consumer-GPU Baselines Verified on `rustc 1.100.1 + clippy 0.1.100`; Selected `Qwen/Qwen2.5-Coder-3B-Instruct` for `Motif-Rust-3B` Stage A SFT; `Nanbeige4.3-3B` Ceiling Reference Running)  
+**Status:** Active — **Stage A SFT Complete (`86.7%` Blind MultiPL-E Pass@1 / `90.0%` +R1 / `96.7%` Compile@1; Systems Compile `28.6% → 52.4%`, Borrow-Checker Err `23.8% → 4.8%`)**; Stage B Compiler-in-the-Loop RLVR Launching Now!  
 **Lab:** [Cairn Artificial Intelligence](https://cairnlab.cv) · **Hub:** [huggingface.co/CairnLab](https://huggingface.co/CairnLab)
 
 ---
@@ -45,4 +45,19 @@ Every model is evaluated deterministically (`temperature = 0.0`, `max_new_tokens
 ### Key Empirical Findings & Base Selection Decision
 1. **Clear `Motif-Rust-3B` Base Winner — `Qwen/Qwen2.5-Coder-3B-Instruct`:** Dominates all 4 consumer-GPU contenders across every primary axis: #1 1-shot `MultiPL-E` (**`76.7%`**, `+13.4 pp` above both `MiniCPM5-2B` and `Qwen3.5-4B`), #1 1-shot `Cairn Systems` (**`19.1%`**), #1 speed (**`21.0 tok/s`**, `~2×` faster than 42-layer `MiniCPM5-2B` and `Qwen3.5-4B`), #1 conciseness (`86.3 tok`), `Q4_K_M ≈ 1.85 GB + 153 MiB Q8_0 KV @ 8K` (fits `100%` inside `RTX 3050m 4 GB` with zero Windows Shared GPU spillover), native `llama.cpp` support, and proven post-training ceiling (`VibeThinker-3B`).
 2. **The Systems Rust Cliff Holds Universally Across Late-2026 Architectures:** Even `openbmb/MiniCPM5-2B` (which ties `Qwen3.5-4B` at **`83.3%` Pass@1+R1** on `MultiPL-E` and posts the lowest `4.8%` borrow-checker error rate) collapses to **`9.5%` Pass@1 (`0/19` successful repairs)** on real systems Rust due to `57.1%` type/trait errors; `Qwen2.5-Coder-3B-Instruct` drops `4×` (`76.7% → 19.1%`).
-3. **Training Plan (`Motif-Rust-3B`):** Stage A curated safe-Rust SFT on `Fortytwo-Network/Strandset-Rust-v1` (`400` steps × `8` = `3,200` samples) with zero-leakage dev `Pass@1` checkpoint selection & Top-2 LoRA weight averaging on `MultiPL-E [30..45]`, followed by Stage B Two-Phase `Long2Short` + `MGPO` + `Dr.GRPO/DAPO + 80/20` Compiler-in-the-Loop RLVR on disjoint `MultiPL-E [46..155]` (`110` tasks), keeping `MultiPL-E [0..29]` + `21 Cairn Systems` 100% blind held-out.
+3. **Training Plan (`Motif-Rust-3B`):** Stage A curated safe-Rust SFT on `Fortytwo-Network/Strandset-Rust-v1` (`400` steps × `8` = `3,200` samples) with zero-leakage dev `Pass@1` checkpoint selection & Top-2 LoRA weight averaging on `MultiPL-E [30..45]`, followed by Stage B Two-Phase `Long2Short` + `MGPO` + `Dr.GRPO/DAPO + 80/20` Compiler-in-the-Loop RLVR on disjoint `MultiPL-E [46..155]` (`110` tasks) + `20` disjoint Rust Systems training tasks (`130` total), keeping `MultiPL-E [0..29]` + `21 Cairn Systems` 100% blind held-out.
+
+---
+
+## 4. Verified Stage A SFT Results (`Motif-Rust-3B-SFT`, Kaggle `2×T4`, `5681.6s`)
+
+Trained LoRA (`r=32, α=64, all-linear`, FP32 master weights, `lr=1.2e-4`, cosine schedule) on curated safe-Rust `Fortytwo-Network/Strandset-Rust-v1` (`3,200` samples, `400` optimizer steps). Zero-leakage dev evaluation on `MultiPL-E [30..45]` (`16` tasks) selected **`adapter_step_0200`** (`81.2%` Pass@1, **`100.0%` Compile@1**) over later steps (`81.2% / 93.8%`) and Top-2 LoRA merge (`75.0% / 93.8%`), preventing overfitting automatically.
+
+| Blind Held-Out Suite | Model | Compile@1 | Pass@1 | Pass@1+R1 | ClippyClean | BC Err% | Mean Toks | Mean H |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `MultiPL-E humaneval-rs` (`0..29`, N=30) | Base `Qwen2.5-Coder-3B-Instruct` | 86.7% | 76.7% | 83.3% | 70.0% | 0.0% | 86.3 | 0.130 |
+| `MultiPL-E humaneval-rs` (`0..29`, N=30) | **`Motif-Rust-3B` Stage A SFT** | **96.7%** (`+10.0`) | **86.7%** (`+10.0`) | **90.0%** (`+6.7`) | **96.7%** (`+26.7`) | **0.0%** | **54.0** (`-37.4%`) | 0.196 |
+| `Cairn Rust Systems` (N=21) | Base `Qwen2.5-Coder-3B-Instruct` | 28.6% | **19.1%** | 23.8% | 9.5% | 23.8% | 283.3 | 0.179 |
+| `Cairn Rust Systems` (N=21) | **`Motif-Rust-3B` Stage A SFT** | **52.4%** (`+23.8`) | 9.5% | **23.8%** | **23.8%** (`+14.3`) | **4.8%** (`-19.0`, **5×↓**) | **245.9** | 0.194 |
+
+**Key Stage A Takeaway:** On official blind `MultiPL-E humaneval-rs`, Stage A SFT alone lifted a `3B` local model to **`86.7%` 1-shot (`90.0%` +R1)** — outperforming both `Qwen3.5-4B` (`63.3%`) and `MiniCPM5-2B` (`63.3%`) by **`+23.4 pp`** while cutting response length by `37.4%`. On `Cairn Systems`, SFT nearly doubled compilation (`28.6% → 52.4%`) and slashed borrow-checker errors `5×` (`23.8% → 4.8%`), leaving `6` cleanly-compiling tasks failing only unit-test assertions — the exact failure mode targeted next by **Stage B Compiler-in-the-Loop RLVR** (`110` disjoint MultiPL-E + `20` disjoint Rust Systems training tasks).

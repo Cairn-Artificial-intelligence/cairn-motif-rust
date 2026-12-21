@@ -453,6 +453,8 @@ def main() -> int:
     pr.add_argument("--no-mgpo", action="store_true")
     pr.add_argument("--steps", type=int, default=40)
     pr.add_argument("--group-size", type=int, default=4)
+    pr.add_argument("--systems-ratio", type=float, default=0.5)
+    pr.add_argument("--max-new-tokens", type=int, default=640)
     pr.add_argument("--eval-every-steps", type=int, default=20)
     pr.add_argument("--eval-after", action="store_true")
     pr.add_argument("--load-in-4bit", action="store_true")
@@ -522,6 +524,10 @@ def main() -> int:
             str(args.steps),
             "--group-size",
             str(args.group_size),
+            "--systems-ratio",
+            str(args.systems_ratio),
+            "--max-new-tokens",
+            str(args.max_new_tokens),
             "--eval-every-steps",
             str(args.eval_every_steps),
             "--out-dir",

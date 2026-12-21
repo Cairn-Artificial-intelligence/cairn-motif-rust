@@ -134,6 +134,9 @@ def load_model_and_tokenizer(
         from peft import PeftModel
 
         model = PeftModel.from_pretrained(model, adapter_path)
+        if not use_4bit and hasattr(model, "merge_and_unload"):
+            print("[eval] Merging LoRA adapter into base weights for full native decode speed...", flush=True)
+            model = model.merge_and_unload()
     model.eval()
     return model, tok
 

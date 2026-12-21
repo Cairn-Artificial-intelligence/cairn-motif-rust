@@ -315,3 +315,35 @@ def test_stage_c_quantization_retention_and_cairn_trace_v1(tmp_path):
     txt = mf.read_text(encoding="utf-8")
     assert "FROM ./motif-rust-3b-Q4_K_M.gguf" in txt
     assert "num_ctx 8192" in txt
+
+
+@pytest.mark.skipif(not HAS_RUSTC, reason="rustc not installed")
+def test_all_20_disjoint_systems_train_tasks_compile_clippy_clean_and_pass():
+    from motif_rust.train_systems_tasks import TRAIN_SYSTEMS_TASKS
+
+    assert len(TRAIN_SYSTEMS_TASKS) == 20
+    eval_ids = {t.task_id for t in RUST_SYSTEMS_TASKS}
+    train_ids = {t.task_id for t in TRAIN_SYSTEMS_TASKS}
+    assert len(train_ids) == 20
+    assert eval_ids.isdisjoint(train_ids), "Train systems tasks must be 100% disjoint from blind eval!"
+
+    items = []
+    for task in TRAIN_SYSTEMS_TASKS:
+        full_src, extracted = stitch_standalone_rust(f"```rust\n{task.reference_solution}\n```", task.test_harness)
+        items.append(
+            {
+                "task_id": task.task_id,
+                "full_source": full_src,
+                "extracted_code": extracted,
+                "use_clippy": True,
+                "total_tokens": 220,
+                "length_penalty": False,
+            }
+        )
+    results = verify_batch_parallel(items, max_workers=4)
+    failures = [
+        (r.task_id, r.failure_mode, r.warning_count, r.error_codes, r.compiler_feedback, r.runtime_stderr)
+        for r in results
+        if not (r.compiled and r.passed_tests and r.clippy_clean and r.anti_cheat_clean)
+    ]
+    assert not failures, f"Disjoint train systems task failures: {failures}"
