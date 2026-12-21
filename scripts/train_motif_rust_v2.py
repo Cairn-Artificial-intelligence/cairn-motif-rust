@@ -52,6 +52,11 @@ def main() -> int:
     p = argparse.ArgumentParser(description="Motif-Rust-3B v2 End-to-End Pipeline")
     p.add_argument("--base-model", default="Qwen/Qwen2.5-Coder-3B-Instruct")
     p.add_argument("--v1-adapter", required=True, help="Path to v1 Stage B RLVR adapter dir or .tar.gz")
+    p.add_argument(
+        "--skip-sft-adapter",
+        default="",
+        help="Optional existing Stage A-v2 adapter dir to skip Stage A-v2 and start directly at Stage B-v2 RLVR",
+    )
     p.add_argument("--repair-jsonl", default="data/v2_systems_repair.jsonl")
     p.add_argument("--out-dir", default="/content/cairn_out_v2")
     p.add_argument("--sft-steps", type=int, default=100)
@@ -72,40 +77,45 @@ def main() -> int:
         repair_path = REPO_ROOT / repair_path
 
     # 1. Stage A-v2: Systems-Repair SFT (warm-started from v1 RLVR adapter)
-    _run(
-        [
-            sys.executable,
-            str(SCRIPT_DIR / "train_sft_strandset.py"),
-            "--model",
-            args.base_model,
-            "--init-adapter",
-            str(args.v1_adapter),
-            "--repair-jsonl",
-            str(repair_path),
-            "--repair-every",
-            "2",
-            "--systems-dev-count",
-            str(args.systems_dev_count),
-            "--out-dir",
-            str(sft_dir),
-            "--max-steps",
-            str(args.sft_steps),
-            "--max-samples",
-            "1600",
-            "--max-seq-len",
-            "1536",
-            "--grad-accum",
-            "8",
-            "--lr",
-            "5e-5",
-            "--eval-every-steps",
-            "50",
-            "--merge-top-k",
-            "2",
-        ]
-    )
-    sft_adapter = sft_dir / "adapter_final"
-    _tar_adapter(sft_adapter, out_dir / "adapter_stage_a_v2.tar.gz")
+    if args.skip_sft_adapter:
+        sft_adapter = Path(args.skip_sft_adapter)
+        assert sft_adapter.exists(), f"--skip-sft-adapter does not exist: {sft_adapter}"
+        print(f"[v2] Reusing completed Stage A-v2 adapter: {sft_adapter}", flush=True)
+    else:
+        _run(
+            [
+                sys.executable,
+                str(SCRIPT_DIR / "train_sft_strandset.py"),
+                "--model",
+                args.base_model,
+                "--init-adapter",
+                str(args.v1_adapter),
+                "--repair-jsonl",
+                str(repair_path),
+                "--repair-every",
+                "2",
+                "--systems-dev-count",
+                str(args.systems_dev_count),
+                "--out-dir",
+                str(sft_dir),
+                "--max-steps",
+                str(args.sft_steps),
+                "--max-samples",
+                "1600",
+                "--max-seq-len",
+                "1536",
+                "--grad-accum",
+                "8",
+                "--lr",
+                "5e-5",
+                "--eval-every-steps",
+                "50",
+                "--merge-top-k",
+                "2",
+            ]
+        )
+        sft_adapter = sft_dir / "adapter_final"
+        _tar_adapter(sft_adapter, out_dir / "adapter_stage_a_v2.tar.gz")
 
     # 2. Stage B-v2: Systems-Focused Pass@1 RLVR
     _run(

@@ -249,6 +249,48 @@ def test_rlvr_sapo_dapo_loss_and_8020_mask():
     assert mod.compute_mgpo_group_weight([True, False, False, False], [1.0, 0.0, 0.0, 0.0]) == pytest.approx(0.75)
     assert mod.compute_mgpo_group_weight([False, False, False, False], [0.25, 0.0, 0.0, 0.0]) == pytest.approx(0.25)
 
+    # Verify batched _sample_rollout_group EOS truncation + exact per-token logp/entropy alignment
+    class _StubOut:
+        def __init__(self, logits):
+            self.logits = logits
+
+    class _StubModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.w = torch.nn.Parameter(torch.zeros(1))
+            self.generation_config = None
+
+        def generate(self, input_ids, num_return_sequences=1, **_kw):
+            p = input_ids[0].tolist()
+            # Row 0 finishes early at EOS=9 followed by PAD=0; Row 1 uses full 3 tokens
+            rows = [
+                p + [4, 9, 0],
+                p + [5, 6, 7],
+            ][:num_return_sequences]
+            return torch.tensor(rows, dtype=torch.long)
+
+        def forward(self, input_ids, **_kw):
+            bsz, seq = input_ids.shape
+            logits = torch.linspace(-1.0, 1.0, steps=12).view(1, 1, 12).expand(bsz, seq, 12).clone()
+            return _StubOut(logits)
+
+    class _StubTok:
+        pad_token_id = 0
+        eos_token_id = 9
+
+        def decode(self, ids, skip_special_tokens=True):
+            return ",".join(str(i) for i in ids if not (skip_special_tokens and i in (0, 9)))
+
+    r_ids, lps, ents, texts = mod._sample_rollout_group(
+        _StubModel(), _StubTok(), [1, 2, 3], group_size=2, max_new_tokens=3, temperature=0.8, top_p=0.95, seed=7
+    )
+    assert r_ids == [[4, 9], [5, 6, 7]]
+    assert len(lps[0]) == 2 and len(ents[0]) == 2
+    assert len(lps[1]) == 3 and len(ents[1]) == 3
+    assert all(x <= 0.0 for row in lps for x in row)
+    assert all(x >= 0.0 for row in ents for x in row)
+    assert texts == ["4", "5,6,7"]
+
 
 def test_sft_lora_checkpoint_averaging(tmp_path):
     import importlib.util

@@ -284,6 +284,104 @@ def _sample_rollout(
     return gen_ids, lps, ents, text
 
 
+def _sample_rollout_group(
+    model: Any,
+    tokenizer: Any,
+    prompt_ids: list[int],
+    *,
+    group_size: int,
+    max_new_tokens: int,
+    temperature: float,
+    top_p: float,
+    seed: int,
+) -> tuple[list[list[int]], list[list[float]], list[list[float]], list[str]]:
+    """Generate G rollouts in a single batched decode call (~4-5x faster on T4),
+    then compute exact unscaled log-probs and Shannon entropy via chunked no-grad prefill.
+    """
+    import torch
+
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+    dev = next(model.parameters()).device
+    p_len = len(prompt_ids)
+    inp = torch.tensor([prompt_ids], dtype=torch.long, device=dev)
+    attn = torch.ones_like(inp)
+    pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else (tokenizer.eos_token_id or 0)
+    eos_ids = collect_eos_ids(tokenizer, model)
+
+    gen_kwargs: dict[str, Any] = {
+        "input_ids": inp,
+        "attention_mask": attn,
+        "num_return_sequences": max(1, int(group_size)),
+        "max_new_tokens": max_new_tokens,
+        "do_sample": True,
+        "temperature": temperature,
+        "top_p": top_p,
+        "pad_token_id": pad_id,
+        "use_cache": True,
+    }
+    if eos_ids:
+        gen_kwargs["eos_token_id"] = eos_ids
+
+    with torch.no_grad():
+        seqs = model.generate(**gen_kwargs)
+
+    seqs_cpu = seqs.detach().cpu()
+    del seqs, inp, attn
+
+    r_ids_list: list[list[int]] = []
+    lps_list: list[list[float]] = []
+    ents_list: list[list[float]] = []
+    texts: list[str] = []
+
+    use_amp = dev.type == "cuda"
+    amp_dtype = torch.bfloat16 if (use_amp and torch.cuda.is_bf16_supported()) else torch.float16
+
+    for row_idx in range(seqs_cpu.shape[0]):
+        gen_ids = seqs_cpu[row_idx, p_len:].tolist()
+        if eos_ids:
+            for idx, tid in enumerate(gen_ids):
+                if tid in eos_ids:
+                    gen_ids = gen_ids[: idx + 1]
+                    break
+        # Strip trailing pad tokens if generation terminated early via another EOS
+        while len(gen_ids) > 1 and gen_ids[-1] == pad_id and (not eos_ids or pad_id not in eos_ids):
+            gen_ids.pop()
+
+        rl = len(gen_ids)
+        lps: list[float] = []
+        ents: list[float] = []
+        if rl > 0:
+            full_seq = torch.tensor([prompt_ids + gen_ids], dtype=torch.long, device=dev)
+            with torch.no_grad():
+                if use_amp:
+                    with torch.amp.autocast("cuda", dtype=amp_dtype):
+                        out = model(input_ids=full_seq, use_cache=False)
+                else:
+                    out = model(input_ids=full_seq, use_cache=False)
+                resp_logits = out.logits[0, p_len - 1 : p_len - 1 + rl, :]
+                for start in range(0, rl, 64):
+                    end = min(rl, start + 64)
+                    chunk = resp_logits[start:end].float()
+                    log_p = torch.log_softmax(chunk, dim=-1)
+                    p = torch.exp(log_p)
+                    ent = -(p * log_p).sum(dim=-1)
+                    idx_t = torch.tensor(gen_ids[start:end], dtype=torch.long, device=log_p.device)
+                    sel_lp = log_p.gather(1, idx_t.unsqueeze(1)).squeeze(1)
+                    ents.extend(float(x) for x in ent.detach().cpu().tolist())
+                    lps.extend(float(x) for x in sel_lp.detach().cpu().tolist())
+                    del chunk, log_p, p, ent, sel_lp
+                del out, resp_logits, full_seq
+
+        r_ids_list.append(gen_ids)
+        lps_list.append(lps)
+        ents_list.append(ents)
+        texts.append(tokenizer.decode(gen_ids, skip_special_tokens=True))
+
+    return r_ids_list, lps_list, ents_list, texts
+
+
 def _eval_dev_greedy(
     model: Any,
     tokenizer: Any,
@@ -555,7 +653,12 @@ def main() -> int:
         d0 = _eval_dev_all()
         d0["step"] = 0
         dev_history.append(d0)
+        (out_dir / "rlvr_dev_history.json").write_text(json.dumps(dev_history, indent=2), encoding="utf-8")
         best_dev_score = (d0["combined_dev_score"], d0["dev_compile_pct"])
+        step0_dir = out_dir / "adapter_step_000"
+        model.save_pretrained(step0_dir)
+        tok.save_pretrained(step0_dir)
+        best_ckpt_dir = step0_dir
         print(
             f"[rlvr dev step 000] me_pass={d0['dev_pass_pct']:.1f}% comp={d0['dev_compile_pct']:.1f}% "
             f"sys_pass={d0.get('sys_dev_pass_pct', 0.0):.1f}% sys_comp={d0.get('sys_dev_compile_pct', 0.0):.1f}% "
@@ -584,21 +687,16 @@ def main() -> int:
             for t_idx, task in enumerate(chosen):
                 p_str = _render_prompt(tok, task)
                 p_ids = tok.encode(p_str, add_special_tokens=False)
-                r_ids_list, lps_list, ents_list, texts = [], [], [], []
-                for g_idx in range(args.group_size):
-                    g_ids, g_lps, g_ents, g_txt = _sample_rollout(
-                        model,
-                        tok,
-                        p_ids,
-                        max_new_tokens=args.max_new_tokens,
-                        temperature=args.temperature,
-                        top_p=args.top_p,
-                        seed=args.seed + step * 1000 + t_idx * 50 + g_idx,
-                    )
-                    r_ids_list.append(g_ids)
-                    lps_list.append(g_lps)
-                    ents_list.append(g_ents)
-                    texts.append(g_txt)
+                r_ids_list, lps_list, ents_list, texts = _sample_rollout_group(
+                    model,
+                    tok,
+                    p_ids,
+                    group_size=args.group_size,
+                    max_new_tokens=args.max_new_tokens,
+                    temperature=args.temperature,
+                    top_p=args.top_p,
+                    seed=args.seed + step * 1000 + t_idx * 50,
+                )
 
                 # Parallel real rustc/clippy verification across all G candidates!
                 batch_items = []
