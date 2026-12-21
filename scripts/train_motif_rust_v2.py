@@ -48,6 +48,21 @@ def _tar_adapter(adapter_dir: Path, out_tgz: Path) -> None:
     print(f"[v2] Packed {out_tgz.name} ({out_tgz.stat().st_size / 1e6:.1f} MB)", flush=True)
 
 
+def _mirror_file(src: Path, mirror_dir: Path | None, rel_name: str | None = None) -> None:
+    if mirror_dir is None or not src.exists():
+        return
+    mirror_dir.mkdir(parents=True, exist_ok=True)
+    dst = mirror_dir / (rel_name or src.name)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if src.is_dir():
+        if dst.exists():
+            shutil.rmtree(dst)
+        shutil.copytree(src, dst)
+    else:
+        shutil.copy2(src, dst)
+    print(f"[mirror] Synced -> {dst}", flush=True)
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description="Motif-Rust-3B v2 End-to-End Pipeline")
     p.add_argument("--base-model", default="Qwen/Qwen2.5-Coder-3B-Instruct")
@@ -59,16 +74,21 @@ def main() -> int:
     )
     p.add_argument("--repair-jsonl", default="data/v2_systems_repair.jsonl")
     p.add_argument("--out-dir", default="/content/cairn_out_v2")
-    p.add_argument("--sft-steps", type=int, default=100)
-    p.add_argument("--rlvr-steps", type=int, default=45)
+    p.add_argument("--sft-steps", type=int, default=60)
+    p.add_argument("--sft-eval-every", type=int, default=25)
+    p.add_argument("--rlvr-steps", type=int, default=35)
     p.add_argument("--rlvr-group-size", type=int, default=6)
     p.add_argument("--systems-dev-count", type=int, default=8)
+    p.add_argument("--mirror-dir", default="", help="Optional persistent directory (e.g. Google Drive) to mirror outputs")
     p.add_argument("--export-gguf", action="store_true", help="Also build llama.cpp and export Q6_K/Q4_K_M GGUFs")
     args = p.parse_args()
 
     t0 = time.time()
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    mirror_dir = Path(args.mirror_dir) if args.mirror_dir else None
+    if mirror_dir is not None:
+        mirror_dir.mkdir(parents=True, exist_ok=True)
     sft_dir = out_dir / "stage_a_v2_sft"
     rlvr_dir = out_dir / "stage_b_v2_rlvr"
     eval_dir = out_dir / "blind_eval_v2"
@@ -81,6 +101,13 @@ def main() -> int:
         sft_adapter = Path(args.skip_sft_adapter)
         assert sft_adapter.exists(), f"--skip-sft-adapter does not exist: {sft_adapter}"
         print(f"[v2] Reusing completed Stage A-v2 adapter: {sft_adapter}", flush=True)
+    elif mirror_dir is not None and (mirror_dir / "adapter_stage_a_v2.tar.gz").exists():
+        ext_root = sft_dir
+        ext_root.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(mirror_dir / "adapter_stage_a_v2.tar.gz", "r:gz") as tf:
+            tf.extractall(ext_root)
+        sft_adapter = ext_root / "adapter_final"
+        print(f"[v2] Restored Stage A-v2 adapter from mirror: {sft_adapter}", flush=True)
     else:
         _run(
             [
@@ -109,13 +136,16 @@ def main() -> int:
                 "--lr",
                 "5e-5",
                 "--eval-every-steps",
-                "50",
+                str(args.sft_eval_every),
                 "--merge-top-k",
                 "2",
             ]
         )
         sft_adapter = sft_dir / "adapter_final"
-        _tar_adapter(sft_adapter, out_dir / "adapter_stage_a_v2.tar.gz")
+        sft_tgz = out_dir / "adapter_stage_a_v2.tar.gz"
+        _tar_adapter(sft_adapter, sft_tgz)
+        _mirror_file(sft_tgz, mirror_dir)
+        _mirror_file(sft_dir / "sft_eval_history.json", mirror_dir)
 
     # 2. Stage B-v2: Systems-Focused Pass@1 RLVR
     _run(
@@ -153,7 +183,11 @@ def main() -> int:
         ]
     )
     v2_adapter = rlvr_dir / "adapter_final"
-    _tar_adapter(v2_adapter, out_dir / "adapter_v2_final.tar.gz")
+    v2_tgz = out_dir / "adapter_v2_final.tar.gz"
+    _tar_adapter(v2_adapter, v2_tgz)
+    _mirror_file(v2_tgz, mirror_dir)
+    _mirror_file(rlvr_dir / "rlvr_dev_history.json", mirror_dir)
+    _mirror_file(rlvr_dir / "rlvr_metrics.jsonl", mirror_dir)
 
     # 3. 100% Blind Held-Out Evaluation (MultiPL-E [0..29] + 21 Cairn Systems, repair_turns=1)
     _run(
@@ -178,6 +212,7 @@ def main() -> int:
             str(eval_dir),
         ]
     )
+    _mirror_file(eval_dir, mirror_dir, "blind_eval_v2")
 
     if args.export_gguf:
         sys.path.insert(0, str(SCRIPT_DIR))
@@ -213,6 +248,8 @@ def main() -> int:
         parity = exp.run_tokenization_parity_test(merged_hf, gguf_dir / "motif-rust-3b-v2-Q6_K.gguf", t_bin)
         (out_dir / "tokenization_parity_v2.json").write_text(json.dumps(parity, indent=2), encoding="utf-8")
         print(f"[v2] Tokenization Parity: {parity['passed']}/{parity['total']} (all_passed={parity['all_passed']})", flush=True)
+        _mirror_file(out_dir / "tokenization_parity_v2.json", mirror_dir)
+        _mirror_file(gguf_dir, mirror_dir, "gguf")
         shutil.rmtree(tmp_merge, ignore_errors=True)
 
     summary = {
