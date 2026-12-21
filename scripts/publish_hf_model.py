@@ -193,6 +193,7 @@ Engineered specifically to run **100% on-GPU inside consumer `4 GB VRAM` laptops
 
 - **Base Model:** [`Qwen/Qwen2.5-Coder-3B-Instruct`](https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct)
 - **Technical Report:** [`CAIRN-TR-2026-03`](https://github.com/Cairn-Artificial-intelligence/cairn-motif-rust/blob/main/REPORT.md)
+- **Honest Post-Mortem Research Paper (`CAIRN-TR-2026-03B`):** [`POSTMORTEM_PAPER.md`](POSTMORTEM_PAPER.md) — *When Domain Compression Breaks General Reasoning: 5 Mistakes Made, `v2` Negative Ablation, and Exact Narrow Capability Envelope*
 - **Full Reproducible Code & Verifier (Apache-2.0):** [`Cairn-Artificial-intelligence/cairn-motif-rust`](https://github.com/Cairn-Artificial-intelligence/cairn-motif-rust)
 - **Weights License:** Inherits `qwen-research` from `Qwen/Qwen2.5-Coder-3B-Instruct` (non-commercial research).
 
@@ -212,13 +213,21 @@ To maintain strict scientific transparency, we separate the **100% blind held-ou
 
 *(Comparison on identical blind `MultiPL-E [0..29]`, FP16: `Qwen3.5-2B` = `46.7%`, `MiniCPM5-2B` = `63.3%`, `Qwen3.5-4B` = `63.3%`, Base `Qwen2.5-Coder-3B` = `76.7%`, **`Motif-Rust-3B` = `86.7%` Pass@1 & `100.0%` Compile@1 / ClippyClean**.)*
 
-### 2. Blind `Cairn Rust Systems & Borrow-Checker Suite` (`N = 21`)
+### 2. Blind `Cairn Rust Systems & Borrow-Checker Suite` (`N = 21`) & Honest `v2` Ablation
 
-| Model | Compile@1 | ClippyClean@1 | Borrow-Checker Err% | Pass@1 | Pass@1+R1 | Avg Toks |
-|---|---:|---:|---:|---:|---:|---:|
-| `Qwen2.5-Coder-3B-Instruct` (Base) | 28.6% | 9.5% | 23.8% | **19.1%** | 23.8% | 283.3 |
-| `Motif-Rust-3B` (Stage A SFT) | 52.4% (`1.83×`) | 23.8% (`2.5×`) | **4.8%** (`5×↓`) | 9.5% | **23.8%** | 245.9 |
-| **`Motif-Rust-3B` (Stage B RLVR)** | **57.1%** (**`2.0×`**) | **38.1%** (**`4.0×`**) | **4.8%** (**`5×↓`**) | 9.5% | **23.8%** | **242.6** |
+| Model (`FP16`, 100% Blind) | `MultiPL-E [0..29]` Pass@1 | `Systems` Compile@1 | `Systems` ClippyClean@1 | `Systems` BC Err% | `Systems` Pass@1 | `Systems` Pass@1+R1 | Avg Toks |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `Qwen2.5-Coder-3B-Instruct` (Base) | 76.7% | 28.6% | 9.5% | 23.8% | **19.1%** | 23.8% | 283.3 |
+| `Motif-Rust-3B` (Stage A SFT) | **86.7%** | 52.4% (`1.83×`) | 23.8% (`2.5×`) | **4.8%** (`5×↓`) | 9.5% | **23.8%** | 245.9 |
+| **`Motif-Rust-3B v1` (Stage B RLVR — Official Release)** | **86.7%** (`100%` Comp) | **57.1%** (**`2.0×`**) | **38.1%** (**`4.0×`**) | **4.8%** (**`5×↓`**) | 9.5% | **23.8%** | **242.6** |
+| `Motif-Rust-3B v2` *(Ablation — Not Promoted)* | 83.3% (`96.7%` Comp) | 47.6% | 23.8% | 14.3% | **14.3%** | 19.1% | 250.0 |
+
+### 3. Second External Standard Benchmark: 100% Blind `SYSUSELab/RustEvo2` (`N = 50`, `RTX 3050m 4 GB`, `rustc 1.98`)
+
+| Quantization | N | Compile@1 | Raw Pass@1 | Pass@1+R1 | BC Err% | Avg Toks | Decode (`RTX 3050m`) | Peak VRAM | Shared Δ |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`Motif-Rust-3B v1` (`Q6_K`, `2.36 GiB`)** | 50 | **74.0%** (`37/50`) | **66.0%** (`33/50`) | **74.0%** (`37/50`, `+8.0`) | **4.0%** | **46.4** | **61.2 tok/s** | `3467 MiB` | **0.0 MiB** ✅ |
+| `Motif-Rust-3B v1` (`Q4_K_M`, `1.80 GiB`) | 50 | 70.0% (`35/50`) | 62.0% (`31/50`) | 72.0% (`36/50`, `+10.0`) | **4.0%** | 47.7 | **76.3 tok/s** | `2889 MiB` | **0.0 MiB** ✅ |
 
 {local_hw_section}---
 
@@ -249,10 +258,21 @@ ollama run motif-rust-3b "Implement a safe generic RingBuffer<T> in Rust 2021 wi
 
 ---
 
-## Honest Limitations & Next Iteration (`v2`)
+## Honest Capability Envelope, Limitations & Post-Mortem (`CAIRN-TR-2026-03B`)
 
-1. **Systems Functional Test Gap:** On our 21-task blind `Cairn Rust Systems` suite, `Motif-Rust-3B` doubled compilation (`28.6% → 57.1%`), quadrupled Clippy cleanliness (`9.5% → 38.1%`), and cut borrow-checker failures `5×` (`23.8% → 4.8%`), yet 10/21 cleanly compiling solutions still fail edge-case unit assertions (`test_fail`), keeping 1-shot Systems `Pass@1` at `9.5%` (`23.8%` with 1-turn feedback). Closing this gap is the primary goal of `Motif-Rust v2` (longer Systems RLVR + test-failure repair trajectories + `RustEvo2`).
-2. **Research License:** Derivative weights inherit `qwen-research` from `Qwen/Qwen2.5-Coder-3B-Instruct`. Commercial Apache-2.0 editions are planned on Apache-2.0 bases (`MiniCPM5-2B` / `Qwen3.5-4B`).
+> **Read the full forensic post-mortem paper:** [`POSTMORTEM_PAPER.md`](POSTMORTEM_PAPER.md)
+
+### Where `Motif-Rust-3B v1` Actually Excels (Super-Narrow Regimes)
+1. **Offline Single-Function Algorithmic Rust & IDE Completion (`4 GB VRAM`):** `100.0%` (`30/30`) Compile@1 and `90.0%` Pass@1 (`Q6_K`) on blind `MultiPL-E [0..29]` at `61–97 tok/s` with `0.0 MiB` RAM spillover.
+2. **Compiler-in-the-Loop Automated Repair:** `66.0% → 74.0%` (`+8.0 pp`) on blind `SYSUSELab/RustEvo2` with 1-turn `rustc` feedback, and **`135.33 tok/s`** live `clippy-driver` Auto-Repair inside [`Cairn Slate`](https://github.com/Cairn-Artificial-intelligence/cairn-slate) using `ngram-simple` speculation.
+3. **Borrow-Checker Hygiene & Safe Clippy Cleanup:** `5×` fewer borrow-checker errors (`23.8% → 4.8%`) and `4×` higher `0`-warning Clippy cleanliness (`9.5% → 38.1%`).
+
+### Where `Motif-Rust-3B v1` Is Weak (Do NOT Use Here)
+1. **No `<think>` Reasoning Mode:** Built on 2024 non-thinking `Qwen2.5-Coder-3B-Instruct`. On `250+`-token stateful Systems Rust (`Cairn Systems`), `10/21` cleanly compiling outputs still fail unit assertions (`9.5%–14.3%` raw Pass@1).
+2. **Not a General / Multilingual / Web Chatbot:** Single-turn English-only Rust SFT compressed response length (`-31%`) without multi-turn or identity replay — in general chat / HTML game generation, it degrades into placeholder stubs (`// Add code here`) and retains upstream `Alibaba Cloud` identity.
+3. **Why `v2` Was Not Promoted:** Our `v2` ablation (included transparently under `ablations/v2_systems_repair/`) repeated `62` self-mined repair trajectories at `50%` SFT replay, jumping `+12.5 pp` on Dev while regressing on `7/8` blind metrics — confirming the small-model `<1,000`-sample memorization hazard.
+4. **Next Generation (`Motif-4B`):** Switching to Apache-2.0 **`Qwen/Qwen3.5-4B`** (native `<think>`, `32 KiB/tok` KV) with `10k–30k+` teacher `<think>` traces, `75/25` multi-turn RU/EN + Cairn identity replay, **On-Policy Self-Distillation (`OPSD`)**, and iterative-context RLVR.
+5. **License Notice:** Derivative weights inherit `qwen-research` (non-commercial research) from `Qwen/Qwen2.5-Coder-3B-Instruct`. All Cairn code, harnesses, and papers are Apache-2.0.
 """
 
 
@@ -306,6 +326,8 @@ def main() -> int:
 
     uploads: list[tuple[Path, str]] = [
         (card_path, "README.md"),
+        (repo_root / "PAPER_POSTMORTEM.md", "POSTMORTEM_PAPER.md"),
+        (repo_root / "REPORT.md", "REPORT.md"),
         (repo_root / "assets" / "motif_rust_3b_results.png", "assets/motif_rust_3b_results.png"),
         (release_out / "full156_report.json", "full156_report.json"),
         (release_out / "tokenization_parity.json", "tokenization_parity.json"),
@@ -316,6 +338,22 @@ def main() -> int:
         fp = bench_dir / name
         if fp.exists():
             uploads.append((fp, f"local_rtx3050m/{name}"))
+    rustevo_dir = repo_root / "runs" / "rustevo2_rtx3050m"
+    for name in ("rustevo2_q6_k_summary.json", "rustevo2_q4_k_m_summary.json", "cairn_trace_rustevo2_q6_k.jsonl", "cairn_trace_rustevo2_q4_k_m.jsonl"):
+        fp = rustevo_dir / name
+        if fp.exists():
+            uploads.append((fp, f"rustevo2_rtx3050m/{name}"))
+    v2_out = repo_root / "artifacts" / "cairn-motif-rust-3b-v2" / "out"
+    for local_p, remote_p in (
+        (v2_out / "blind_eval_v2" / "summary.json", "ablations/v2_systems_repair/blind_eval_v2_summary.json"),
+        (v2_out / "blind_eval_v2" / "summary.md", "ablations/v2_systems_repair/blind_eval_v2_summary.md"),
+        (v2_out / "stage_a_v2_sft" / "selected_checkpoint.json", "ablations/v2_systems_repair/sft_selected_checkpoint.json"),
+        (v2_out / "stage_b_v2_rlvr" / "rlvr_dev_history.json", "ablations/v2_systems_repair/rlvr_dev_history.json"),
+        (v2_out / "stage_b_v2_rlvr" / "rlvr_metrics.jsonl", "ablations/v2_systems_repair/rlvr_metrics.jsonl"),
+        (v2_out / "adapter_v2_final.tar.gz", "ablations/v2_systems_repair/adapter_v2_final.tar.gz"),
+    ):
+        if local_p.exists():
+            uploads.append((local_p, remote_p))
 
     for local_p, remote_p in uploads:
         if not local_p.exists():
