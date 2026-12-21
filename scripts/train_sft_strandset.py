@@ -64,11 +64,16 @@ def collect_eos_ids(tokenizer: Any, model: Any = None) -> set[int]:
 
 
 def encode_sft_sample(tokenizer: Any, item: dict[str, str], max_seq_len: int) -> tuple[list[int], list[int]] | None:
+    sys_txt = item.get("system") or DEV_SYSTEM_PROMPT
+    usr_txt = item.get("user") or item.get("prompt") or ""
+    ast_txt = item.get("assistant") or item.get("response") or ""
+    if not usr_txt or not ast_txt:
+        return None
     prompt_msgs = [
-        {"role": "system", "content": item["system"]},
-        {"role": "user", "content": item["user"]},
+        {"role": "system", "content": sys_txt},
+        {"role": "user", "content": usr_txt},
     ]
-    full_msgs = prompt_msgs + [{"role": "assistant", "content": item["assistant"]}]
+    full_msgs = prompt_msgs + [{"role": "assistant", "content": ast_txt}]
     try:
         prompt_text = tokenizer.apply_chat_template(
             prompt_msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False

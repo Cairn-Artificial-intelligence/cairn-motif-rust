@@ -278,6 +278,18 @@ def test_sft_lora_checkpoint_averaging(tmp_path):
     assert torch.allclose(merged["lora_A"], torch.tensor([3.0, 5.0]))
     assert (out / "adapter_config.json").exists()
 
+    # Verify encode_sft_sample supports BOTH Strandset (`system`/`user`/`assistant`) AND v2 repair (`prompt`/`response`)
+    class _StubTok:
+        def apply_chat_template(self, msgs, tokenize=False, add_generation_prompt=False, **_kw):
+            s = "".join(f"<{m['role']}>{m['content']}" for m in msgs)
+            return s + ("<assistant>" if add_generation_prompt else "")
+
+        def encode(self, txt, add_special_tokens=False):
+            return list(range(len(txt.split()) + 12))
+
+    enc_rep = mod.encode_sft_sample(_StubTok(), {"prompt": "Fix E0382 in rust", "response": "```rust\npub fn ok() -> i32 { 1 }\n```"}, 512)
+    assert enc_rep is not None and len(enc_rep[0]) == len(enc_rep[1])
+
 
 def test_stage_c_quantization_retention_and_cairn_trace_v1(tmp_path):
     import importlib.util

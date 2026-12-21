@@ -93,7 +93,7 @@ def main() -> int:
             "--max-samples",
             "1600",
             "--max-seq-len",
-            "1280",
+            "1536",
             "--grad-accum",
             "8",
             "--lr",
