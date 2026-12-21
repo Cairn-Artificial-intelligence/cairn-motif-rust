@@ -459,6 +459,12 @@ def main() -> int:
     pr.add_argument("--eval-after", action="store_true")
     pr.add_argument("--load-in-4bit", action="store_true")
 
+    prel = sub.add_parser("release", help="Run Stage C Full 156 MultiPL-E Eval + GGUF Q4_K_M/Q6_K Export")
+    prel.add_argument("--base-model", default="Qwen/Qwen2.5-Coder-3B-Instruct")
+    prel.add_argument("--release-variant", choices=["sft", "rlvr"], default="rlvr")
+    prel.add_argument("--model-name", default="motif-rust-3b")
+    prel.add_argument("--skip-eval", action="store_true")
+
     args = p.parse_args()
     out_remote = "/content/cairn_out" if args.cloud == "colab" else "/kaggle/working/out"
 
@@ -510,7 +516,7 @@ def main() -> int:
             inner.append("--eval-after")
         if args.load_in_4bit:
             inner.append("--load-in-4bit")
-    else:
+    elif args.cmd == "rlvr":
         inner = [
             "__PY__",
             "scripts/train_rlvr_rust.py",
@@ -541,6 +547,21 @@ def main() -> int:
             inner.append("--eval-after")
         if args.load_in_4bit:
             inner.append("--load-in-4bit")
+    else:
+        inner = [
+            "__PY__",
+            "scripts/release_motif_rust.py",
+            "--base-model",
+            args.base_model,
+            "--release-variant",
+            args.release_variant,
+            "--model-name",
+            args.model_name,
+            "--out-dir",
+            out_remote,
+        ]
+        if args.skip_eval:
+            inner.append("--skip-eval")
 
     script = _render_remote_script(
         repo_url=args.repo_url,

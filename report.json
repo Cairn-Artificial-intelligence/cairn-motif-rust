@@ -169,6 +169,42 @@
           "mean_entropy": 0.194
         }
       }
+    },
+    {
+      "stage": "stage_b_rlvr_dapo_drgrpo_mgpo",
+      "model": "Motif-Rust-3B-RLVR",
+      "base_model": "Qwen/Qwen2.5-Coder-3B-Instruct",
+      "init_adapter": "matthewaiml/cairn-motif-rust-3b-sft/out/adapter_final",
+      "algo": "dapo_drgrpo",
+      "reward_phase": "accuracy",
+      "mgpo": true,
+      "steps": 40,
+      "group_size": 4,
+      "systems_ratio": 0.5,
+      "elapsed_sec": 7371.36,
+      "kaggle_kernel": "matthewaiml/cairn-motif-rust-3b-rlvr",
+      "by_suite": {
+        "multiple_e_humaneval_rs": {
+          "n": 30,
+          "compile_at_1_pct": 100.0,
+          "pass_at_1_pct": 86.67,
+          "pass_at_1_repair_pct": 86.67,
+          "clippy_clean_pct": 100.0,
+          "borrow_checker_err_pct": 0.0,
+          "mean_tokens": 55.7,
+          "mean_entropy": 0.177
+        },
+        "cairn_systems": {
+          "n": 21,
+          "compile_at_1_pct": 57.14,
+          "pass_at_1_pct": 9.52,
+          "pass_at_1_repair_pct": 23.81,
+          "clippy_clean_pct": 38.1,
+          "borrow_checker_err_pct": 4.76,
+          "mean_tokens": 242.6,
+          "mean_entropy": 0.18
+        }
+      }
     }
   ]
 }
