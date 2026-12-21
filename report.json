@@ -206,5 +206,63 @@
         }
       }
     }
-  ]
+  ],
+  "stage_c_release": {
+    "kaggle_kernel": "matthewaiml/cairn-motif-rust-3b-release",
+    "elapsed_sec": 4220.3,
+    "release_variant": "rlvr",
+    "base_model": "Qwen/Qwen2.5-Coder-3B-Instruct",
+    "weights_license": "qwen-research",
+    "code_license": "Apache-2.0",
+    "tokenization_parity": {
+      "passed": 3,
+      "total": 3,
+      "all_passed": true
+    },
+    "exported_gguf_bytes": {
+      "motif-rust-3b-Q4_K_M.gguf": 1929911008,
+      "motif-rust-3b-Q6_K.gguf": 2538167008
+    },
+    "full_156_multiple_e_humaneval_rs": [
+      {
+        "alias": "Qwen2.5-Coder-3B-Instruct (Base)",
+        "full_156_pass_pct": 61.5,
+        "full_156_compile_pct": 85.9,
+        "full_156_clippy_clean_pct": 71.8,
+        "full_156_bc_err_pct": 3.2,
+        "blind_0_29_pass_pct": 76.7,
+        "blind_0_29_compile_pct": 86.7,
+        "dev_30_45_pass_pct": 68.8,
+        "rlvr_train_46_155_pass_pct": 56.4,
+        "mean_tokens": 109.2,
+        "mean_entropy": 0.141
+      },
+      {
+        "alias": "Motif-Rust-3B (Stage A SFT)",
+        "full_156_pass_pct": 63.5,
+        "full_156_compile_pct": 82.0,
+        "full_156_clippy_clean_pct": 77.6,
+        "full_156_bc_err_pct": 2.6,
+        "blind_0_29_pass_pct": 86.7,
+        "blind_0_29_compile_pct": 96.7,
+        "dev_30_45_pass_pct": 81.2,
+        "rlvr_train_46_155_pass_pct": 54.5,
+        "mean_tokens": 75.1,
+        "mean_entropy": 0.217
+      },
+      {
+        "alias": "Motif-Rust-3B (Stage B RLVR)",
+        "full_156_pass_pct": 68.6,
+        "full_156_compile_pct": 88.5,
+        "full_156_clippy_clean_pct": 81.4,
+        "full_156_bc_err_pct": 2.6,
+        "blind_0_29_pass_pct": 86.7,
+        "blind_0_29_compile_pct": 100.0,
+        "dev_30_45_pass_pct": 81.2,
+        "rlvr_train_46_155_pass_pct": 61.8,
+        "mean_tokens": 79.4,
+        "mean_entropy": 0.199
+      }
+    ]
+  }
 }
