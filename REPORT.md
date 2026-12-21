@@ -3,6 +3,8 @@
 **Status:** Stage A SFT + Stage B Compiler-in-the-Loop RLVR + Stage C Full `156/156` MultiPL-E & GGUF (`Q4_K_M` / `Q6_K`) Export **COMPLETE (`68.6%` Full 156 Pass@1 / `+7.1 pp`, `86.7%` Blind `[0..29]` Pass@1 / `100.0%` Blind Compile@1 & ClippyClean, Tokenization Parity `3/3 PASS`)** — Local `RTX 3050m 4 GB` Hardware + `QR_q` Verification & HF Release Next!  
 **Lab:** [Cairn Artificial Intelligence](https://cairnlab.cv) · **Hub:** [huggingface.co/CairnLab](https://huggingface.co/CairnLab)
 
+![Motif-Rust-3B Evaluation Results](assets/motif_rust_3b_results.png)
+
 ---
 
 ## 1. Objective

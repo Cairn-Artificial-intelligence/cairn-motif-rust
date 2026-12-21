@@ -6,6 +6,15 @@
 [![Hub](https://img.shields.io/badge/Hugging%20Face-CairnLab-FFD21E?style=flat-square)](https://huggingface.co/CairnLab)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square)](LICENSE)
 
+![Motif-Rust-3B Evaluation Results](assets/motif_rust_3b_results.png)
+
+## Verified Headline Results (`Motif-Rust-3B`, `CAIRN-TR-2026-03`)
+
+- **Full `156/156` Official `nuprl/MultiPL-E` (`humaneval-rs`, FP16, `repair=0`):** **`68.6%` Pass@1** (`+7.1 pp` vs Base `Qwen2.5-Coder-3B-Instruct` `61.5%`), **`88.5%` Compile@1**, **`81.4%` ClippyClean** (`+9.6 pp`), **`-27.3%` fewer tokens** (`109.2 → 79.4`).
+- **100% Blind `MultiPL-E [0..29]` (`N = 30`):** **`86.7%` Pass@1** (`+10.0 pp` vs Base, `+23.4 pp` vs `Qwen3.5-4B` & `MiniCPM5-2B`), **`100.0%` (`30/30`) Compile@1 & ClippyClean**.
+- **100% Blind `Cairn Rust Systems` (`N = 21`):** **`2.0×` Compile@1** (`28.6% → 57.1%`), **`4.0×` ClippyClean** (`9.5% → 38.1%`), **`5×` fewer borrow-checker errors** (`23.8% → 4.8%`).
+- **4 GB VRAM Consumer Packaging:** `motif-rust-3b-Q4_K_M.gguf` (`1.80 GiB` + `153 MiB` `Q8_0` KV @ `8K`) & `motif-rust-3b-Q6_K.gguf` (`2.36 GiB`) — **Tokenization Parity `3/3 PASS`**.
+
 ## Why `Motif-Rust`?
 
 Standard `2B–4B` local models routinely choke on Rust's strict compiler: moved values (`E0382`), mutable/immutable alias conflicts (`E0502`), explicit lifetimes (`E0597`), generic trait bounds (`E0277`), and non-idiomatic Clippy lints.
