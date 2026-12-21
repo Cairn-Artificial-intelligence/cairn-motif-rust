@@ -303,6 +303,39 @@ def test_stage_c_quantization_retention_and_cairn_trace_v1(tmp_path):
     assert tr["schema"] == "cairn.trace.v1"
     assert tr["metrics"]["true_full_gpu"] is True
 
+    # Verify llama.cpp b13559 server command builder (Q8_0 KV + FlashAttn + ngram-simple + -np 1)
+    cmd = bmod.build_llama_server_cmd(
+        Path("llama-server.exe"),
+        Path("motif-rust-3b-Q4_K_M.gguf"),
+        port=19999,
+        context=8192,
+        kv_type="q8_0",
+        flash_attn=True,
+        ngl=99,
+        ngram_spec=True,
+    )
+    assert "-np" in cmd and cmd[cmd.index("-np") + 1] == "1"
+    assert "-ctk" in cmd and cmd[cmd.index("-ctk") + 1] == "q8_0"
+    assert "-fa" in cmd and cmd[cmd.index("-fa") + 1] == "on"
+    assert "--spec-type" in cmd and cmd[cmd.index("--spec-type") + 1] == "ngram-simple"
+
+    # Verify PeakGpuMemoryMonitor tracks peak dedicated & detects Windows Shared GPU spillover
+    seq = iter(
+        [
+            {"dedicated_mib": 1000.0, "shared_mib": 200.0},
+            {"dedicated_mib": 3250.0, "shared_mib": 240.0},
+            {"dedicated_mib": 1020.0, "shared_mib": 205.0},
+        ]
+    )
+    mon = bmod.PeakGpuMemoryMonitor(interval_sec=0.01, query_fn=lambda: next(seq, {"dedicated_mib": 1020.0, "shared_mib": 205.0}))
+    mon.start()
+    import time as _time
+    _time.sleep(0.04)
+    snap = mon.stop()
+    assert snap["peak_dedicated_mib"] == pytest.approx(3250.0)
+    assert snap["shared_delta_mib"] == pytest.approx(40.0)
+    assert snap["true_full_gpu"] is True
+
     exp_path = Path(__file__).resolve().parent.parent / "scripts" / "merge_and_export_gguf.py"
     spec2 = importlib.util.spec_from_file_location("merge_and_export_gguf", exp_path)
     assert spec2 is not None and spec2.loader is not None
