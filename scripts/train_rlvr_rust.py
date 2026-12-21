@@ -322,7 +322,7 @@ def _sample_rollout_group(
         "use_cache": True,
     }
     if eos_ids:
-        gen_kwargs["eos_token_id"] = eos_ids
+        gen_kwargs["eos_token_id"] = sorted(int(x) for x in eos_ids)
 
     with torch.no_grad():
         seqs = model.generate(**gen_kwargs)

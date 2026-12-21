@@ -260,7 +260,9 @@ def test_rlvr_sapo_dapo_loss_and_8020_mask():
             self.w = torch.nn.Parameter(torch.zeros(1))
             self.generation_config = None
 
-        def generate(self, input_ids, num_return_sequences=1, **_kw):
+        def generate(self, input_ids, num_return_sequences=1, **kw):
+            if "eos_token_id" in kw:
+                assert isinstance(kw["eos_token_id"], list)
             p = input_ids[0].tolist()
             # Row 0 finishes early at EOS=9 followed by PAD=0; Row 1 uses full 3 tokens
             rows = [
