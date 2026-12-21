@@ -516,7 +516,7 @@ def run_local_quantization_retention_eval(
                 task_id=task.task_id,
                 full_source=full_src,
                 extracted_code=ext,
-                use_clippy=True,
+                use_clippy=not isinstance(task, MultiPLERustTask),
                 total_tokens=out["generated_tokens"],
             )
             snap = query_gpu_memory_mib()
