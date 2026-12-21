@@ -77,6 +77,7 @@ def main() -> int:
     p.add_argument("--sft-steps", type=int, default=60)
     p.add_argument("--sft-eval-every", type=int, default=25)
     p.add_argument("--rlvr-steps", type=int, default=35)
+    p.add_argument("--rlvr-eval-every", type=int, default=15)
     p.add_argument("--rlvr-group-size", type=int, default=6)
     p.add_argument("--systems-dev-count", type=int, default=8)
     p.add_argument("--mirror-dir", default="", help="Optional persistent directory (e.g. Google Drive) to mirror outputs")
@@ -179,7 +180,7 @@ def main() -> int:
             "--lr",
             "8e-6",
             "--eval-every-steps",
-            "15",
+            str(args.rlvr_eval_every),
         ]
     )
     v2_adapter = rlvr_dir / "adapter_final"
