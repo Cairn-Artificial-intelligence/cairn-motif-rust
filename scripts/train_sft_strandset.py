@@ -244,8 +244,10 @@ def main() -> int:
     p.add_argument("--dev-limit", type=int, default=16)
     p.add_argument("--merge-top-k", type=int, default=2, help="Average top-K Pass@1 LoRA checkpoints (>=2)")
     p.add_argument("--eval-after", action="store_true", help="Run full blind eval on adapter_final after SFT")
+    p.add_argument("--init-adapter", default=None, help="Optional existing LoRA adapter dir or .tar.gz to warm-start from (v2)")
     p.add_argument("--repair-jsonl", default=None, help="Optional JSONL of verified Systems repair pairs (Motif-Rust v2)")
     p.add_argument("--repair-every", type=int, default=4, help="Interleave 1 repair trajectory every N Strandset samples")
+    p.add_argument("--systems-dev-count", type=int, default=0, help="Hold out last N TRAIN_SYSTEMS_TASKS as zero-leakage Systems dev split")
     p.add_argument("--load-in-4bit", action="store_true")
     p.add_argument("--seed", type=int, default=42)
     args = p.parse_args()
@@ -256,6 +258,18 @@ def main() -> int:
     token = os.environ.get("HF_TOKEN") or None
 
     dev_tasks: list[MultiPLERustTask] = []
+    sys_dev_tasks: list[Any] = []
+    sys_dev_ids: set[str] = set()
+    if args.systems_dev_count > 0:
+        from motif_rust.train_systems_tasks import TRAIN_SYSTEMS_TASKS
+
+        sys_dev_tasks = list(TRAIN_SYSTEMS_TASKS[-args.systems_dev_count :])
+        sys_dev_ids = {t.task_id for t in sys_dev_tasks}
+        print(
+            f"[sft] Zero-leakage Systems dev split: {len(sys_dev_tasks)} tasks held out from SFT repair data "
+            f"({sorted(sys_dev_ids)[:3]}...).",
+            flush=True,
+        )
     if args.eval_every_steps > 0:
         dev_tasks = load_multiple_e_humaneval_rs(offset=args.dev_offset, limit=args.dev_limit)
         print(
@@ -313,15 +327,35 @@ def main() -> int:
     if args.load_in_4bit:
         base_model = prepare_model_for_kbit_training(base_model)
 
-    peft_cfg = LoraConfig(
-        r=args.lora_r,
-        lora_alpha=args.lora_alpha,
-        lora_dropout=0.05,
-        bias="none",
-        task_type="CAUSAL_LM",
-        target_modules="all-linear",
-    )
-    model = get_peft_model(base_model, peft_cfg)
+    if args.init_adapter:
+        import tarfile
+
+        init_p = Path(args.init_adapter)
+        if init_p.is_file() and (init_p.name.endswith(".tar.gz") or init_p.name.endswith(".tgz")):
+            ext_dir = Path("/tmp/cairn_sft_init_adapter")
+            if ext_dir.exists():
+                shutil.rmtree(ext_dir)
+            ext_dir.mkdir(parents=True, exist_ok=True)
+            with tarfile.open(init_p, "r:gz") as tf:
+                tf.extractall(ext_dir)
+            if (ext_dir / "adapter_config.json").exists():
+                init_dir = str(ext_dir)
+            else:
+                init_dir = next(str(c) for c in ext_dir.iterdir() if c.is_dir() and (c / "adapter_config.json").exists())
+        else:
+            init_dir = str(init_p)
+        print(f"[sft] Warm-starting LoRA from existing adapter: {init_dir}", flush=True)
+        model = PeftModel.from_pretrained(base_model, init_dir, is_trainable=True)
+    else:
+        peft_cfg = LoraConfig(
+            r=args.lora_r,
+            lora_alpha=args.lora_alpha,
+            lora_dropout=0.05,
+            bias="none",
+            task_type="CAUSAL_LM",
+            target_modules="all-linear",
+        )
+        model = get_peft_model(base_model, peft_cfg)
     trainable = []
     for param in model.parameters():
         if param.requires_grad:
@@ -346,26 +380,103 @@ def main() -> int:
     eval_history: list[dict[str, Any]] = []
     saved_ckpts: list[tuple[float, float, int, Path]] = []
 
+    def _eval_combined_dev(m: Any) -> dict[str, float]:
+        res = evaluate_dev_pass_at_1(m, tok, dev_tasks)
+        if sys_dev_tasks:
+            # Evaluate zero-leakage Systems dev slice with clippy!
+            s_comp = 0
+            s_pass = 0
+            was_tr = m.training
+            prev_c = getattr(getattr(m, "config", None), "use_cache", None)
+            m.eval()
+            if hasattr(m, "config"):
+                m.config.use_cache = True
+            d_dev = next(m.parameters()).device
+            eos_set = collect_eos_ids(tok, m)
+            p_id = tok.pad_token_id if tok.pad_token_id is not None else (tok.eos_token_id or 0)
+            from motif_rust.verifier import stitch_standalone_rust
+
+            for stask in sys_dev_tasks:
+                msgs = [
+                    {"role": "system", "content": DEV_SYSTEM_PROMPT},
+                    {"role": "user", "content": stask.format_user_prompt()},
+                ]
+                try:
+                    ps = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False)
+                except TypeError:
+                    ps = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+                enc = tok(ps, return_tensors="pt", add_special_tokens=False)
+                inp = enc["input_ids"].to(d_dev)
+                am = enc.get("attention_mask")
+                gkw: dict[str, Any] = {
+                    "input_ids": inp,
+                    "max_new_tokens": 768,
+                    "do_sample": False,
+                    "pad_token_id": p_id,
+                    "use_cache": True,
+                }
+                if am is not None:
+                    gkw["attention_mask"] = am.to(d_dev)
+                with torch.no_grad():
+                    out_g = m.generate(**gkw)
+                g_ids = out_g[0, inp.shape[1] :].detach().cpu().tolist()
+                if eos_set:
+                    for ii, tid in enumerate(g_ids):
+                        if tid in eos_set:
+                            g_ids = g_ids[:ii]
+                            break
+                raw_s = tok.decode(g_ids, skip_special_tokens=True)
+                fsrc, ext = stitch_standalone_rust(raw_s, stask.test_harness)
+                sv = verify_rust_source(
+                    task_id=stask.task_id, full_source=fsrc, extracted_code=ext, use_clippy=True, length_penalty=False
+                )
+                s_comp += int(sv.compiled)
+                s_pass += int(sv.passed_tests)
+            if hasattr(m, "config") and prev_c is not None:
+                m.config.use_cache = prev_c
+            if was_tr:
+                m.train()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            ns = max(len(sys_dev_tasks), 1)
+            res["sys_dev_n"] = len(sys_dev_tasks)
+            res["sys_dev_compile_pct"] = round(100.0 * s_comp / ns, 2)
+            res["sys_dev_pass_pct"] = round(100.0 * s_pass / ns, 2)
+            res["combined_dev_score"] = round(0.5 * res["dev_pass_pct"] + 0.5 * res["sys_dev_pass_pct"], 2)
+        else:
+            res["combined_dev_score"] = res["dev_pass_pct"]
+        return res
+
     if dev_tasks:
-        base_dev = evaluate_dev_pass_at_1(model, tok, dev_tasks)
+        base_dev = _eval_combined_dev(model)
         base_dev["step"] = 0
+        step0_ckpt = out_dir / "adapter_step_0000"
+        model.save_pretrained(step0_ckpt)
+        tok.save_pretrained(step0_ckpt)
+        base_dev["checkpoint"] = step0_ckpt.name
         eval_history.append(base_dev)
+        saved_ckpts.append((base_dev["combined_dev_score"], base_dev["dev_compile_pct"], 0, step0_ckpt))
         print(
-            f"[dev step 0000] pass@1={base_dev['dev_pass_pct']:.1f}% "
-            f"comp={base_dev['dev_compile_pct']:.1f}% toks={base_dev['dev_mean_tokens']:.1f} "
-            f"({base_dev['dev_eval_sec']:.1f}s)",
+            f"[dev step 0000] me_pass={base_dev['dev_pass_pct']:.1f}% comp={base_dev['dev_compile_pct']:.1f}% "
+            f"sys_pass={base_dev.get('sys_dev_pass_pct', 0.0):.1f}% sys_comp={base_dev.get('sys_dev_compile_pct', 0.0):.1f}% "
+            f"comb={base_dev['combined_dev_score']:.1f}% ({base_dev['dev_eval_sec']:.1f}s)",
             flush=True,
         )
 
     base_stream = stream_strandset_sft_pairs(max_samples=args.max_samples, seed=args.seed)
     repair_items: list[dict[str, Any]] = []
     if args.repair_jsonl and Path(args.repair_jsonl).exists():
-        repair_items = [
+        raw_rep = [
             json.loads(ln)
             for ln in Path(args.repair_jsonl).read_text(encoding="utf-8").splitlines()
             if ln.strip()
         ]
-        print(f"[sft] Loaded {len(repair_items)} verified v2 Systems repair trajectories from {args.repair_jsonl}", flush=True)
+        repair_items = [r for r in raw_rep if r.get("task_id") not in sys_dev_ids]
+        print(
+            f"[sft] Loaded {len(repair_items)}/{len(raw_rep)} zero-leakage v2 Systems repair trajectories "
+            f"from {args.repair_jsonl} (excluded {len(raw_rep) - len(repair_items)} dev-split items)",
+            flush=True,
+        )
 
     def _interleaved_stream():
         r_idx = 0
@@ -441,18 +552,20 @@ def main() -> int:
                     step_ckpt = out_dir / f"adapter_step_{step:04d}"
                     model.save_pretrained(step_ckpt)
                     tok.save_pretrained(step_ckpt)
-                    dev_res = evaluate_dev_pass_at_1(model, tok, dev_tasks)
+                    dev_res = _eval_combined_dev(model)
                     dev_res["step"] = step
                     dev_res["checkpoint"] = step_ckpt.name
                     eval_history.append(dev_res)
-                    saved_ckpts.append((dev_res["dev_pass_pct"], dev_res["dev_compile_pct"], step, step_ckpt))
+                    saved_ckpts.append(
+                        (dev_res["combined_dev_score"], dev_res["dev_compile_pct"], step, step_ckpt)
+                    )
                     (out_dir / "sft_eval_history.json").write_text(
                         json.dumps(eval_history, indent=2), encoding="utf-8"
                     )
                     print(
-                        f"[dev step {step:04d}] pass@1={dev_res['dev_pass_pct']:.1f}% "
-                        f"comp={dev_res['dev_compile_pct']:.1f}% toks={dev_res['dev_mean_tokens']:.1f} "
-                        f"({dev_res['dev_eval_sec']:.1f}s)",
+                        f"[dev step {step:04d}] me_pass={dev_res['dev_pass_pct']:.1f}% comp={dev_res['dev_compile_pct']:.1f}% "
+                        f"sys_pass={dev_res.get('sys_dev_pass_pct', 0.0):.1f}% sys_comp={dev_res.get('sys_dev_compile_pct', 0.0):.1f}% "
+                        f"comb={dev_res['combined_dev_score']:.1f}%",
                         flush=True,
                     )
 
@@ -486,17 +599,17 @@ def main() -> int:
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
             merged_model = PeftModel.from_pretrained(base_model, str(merged_dir))
-            merged_dev = evaluate_dev_pass_at_1(merged_model, tok, dev_tasks)
+            merged_dev = _eval_combined_dev(merged_model)
             merged_dev["step"] = -1
             merged_dev["checkpoint"] = merged_dir.name
             eval_history.append(merged_dev)
             (out_dir / "sft_eval_history.json").write_text(json.dumps(eval_history, indent=2), encoding="utf-8")
             print(
-                f"[dev merged] pass@1={merged_dev['dev_pass_pct']:.1f}% "
-                f"comp={merged_dev['dev_compile_pct']:.1f}% toks={merged_dev['dev_mean_tokens']:.1f}",
+                f"[dev merged] me_pass={merged_dev['dev_pass_pct']:.1f}% sys_pass={merged_dev.get('sys_dev_pass_pct', 0.0):.1f}% "
+                f"comb={merged_dev['combined_dev_score']:.1f}%",
                 flush=True,
             )
-            if (merged_dev["dev_pass_pct"], merged_dev["dev_compile_pct"]) >= (winner_pass, winner_comp):
+            if (merged_dev["combined_dev_score"], merged_dev["dev_compile_pct"]) >= (winner_pass, winner_comp):
                 print("[select] Merged top-K LoRA matched/beat best single checkpoint -> selecting merged!", flush=True)
                 chosen_dir = merged_dir
             del merged_model

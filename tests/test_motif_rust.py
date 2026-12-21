@@ -191,7 +191,16 @@ def test_extract_unclosed_think_and_strandset_formatting():
     assert format_strandset_example(unsafe_row, safe_only=True) is None
     assert format_strandset_example({"task_category": "comment_generation", "input_data": {}, "output_data": "{}"}) is None
 
-    # Two-Phase Long2Short reward check: Phase 1 (length_penalty=False) never penalizes long passing code
+    # Two-Phase Long2Short + v2 pass_focus reward checks
+    assert compute_shaped_rust_reward(
+        compiled=True, passed_tests=False, clippy_clean=True, anti_cheat_clean=True, pass_focus=True
+    ) == pytest.approx(0.20)
+    assert compute_shaped_rust_reward(
+        compiled=True, passed_tests=True, clippy_clean=False, anti_cheat_clean=True, pass_focus=True
+    ) == pytest.approx(0.90)
+    assert compute_shaped_rust_reward(
+        compiled=True, passed_tests=True, clippy_clean=True, anti_cheat_clean=True, pass_focus=True
+    ) == pytest.approx(1.00)
     assert compute_shaped_rust_reward(
         compiled=True, passed_tests=True, clippy_clean=True, anti_cheat_clean=True,
         total_tokens=950, target_tokens=450, length_penalty=False,

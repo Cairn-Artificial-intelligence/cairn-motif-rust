@@ -361,10 +361,11 @@ def main() -> int:
     p.add_argument("--algo", choices=["dapo_drgrpo", "sapo"], default="dapo_drgrpo")
     p.add_argument(
         "--reward-phase",
-        choices=["accuracy", "long2short"],
+        choices=["accuracy", "long2short", "v2_pass_focus"],
         default="accuracy",
-        help="Two-Phase Long2Short: Phase 1 = accuracy (zero length penalty), Phase 2 = long2short",
+        help="Phase 1 = accuracy, Phase 2 = long2short, v2_pass_focus = 0.15 compile / +0.75 pass tests (breaks compile-only optimum)",
     )
+    p.add_argument("--systems-dev-count", type=int, default=0, help="Hold out last N TRAIN_SYSTEMS_TASKS as zero-leakage Systems dev split")
     p.add_argument("--no-mgpo", action="store_true", help="Disable MGPO p(q)*(1-p(q)) difficulty weighting")
     p.add_argument("--steps", type=int, default=40)
     p.add_argument("--prompts-per-step", type=int, default=2)
@@ -399,20 +400,26 @@ def main() -> int:
     token = os.environ.get("HF_TOKEN") or None
     use_mgpo = not args.no_mgpo
     length_penalty = args.reward_phase == "long2short"
+    pass_focus = args.reward_phase == "v2_pass_focus"
 
     # Strict 3-way zero-leakage split:
-    # [0..29] + 21 Cairn Systems = blind test; [dev_offset..dev_offset+dev_limit-1] = dev; [train_offset..155] = RL train
+    # [0..29] + 21 Cairn Systems = blind test; [dev_offset..dev_offset+dev_limit-1] + optional sys dev = dev; rest = RL train
     train_me_tasks = load_multiple_e_humaneval_rs(offset=args.train_offset)
-    train_sys_tasks = list(TRAIN_SYSTEMS_TASKS)
+    if args.systems_dev_count > 0:
+        train_sys_tasks = list(TRAIN_SYSTEMS_TASKS[: -args.systems_dev_count])
+        sys_dev_tasks: list[RustSystemsTask] = list(TRAIN_SYSTEMS_TASKS[-args.systems_dev_count :])
+    else:
+        train_sys_tasks = list(TRAIN_SYSTEMS_TASKS)
+        sys_dev_tasks = []
     if not train_me_tasks:
         raise RuntimeError("No MultiPL-E Rust training tasks loaded.")
     dev_tasks: list[MultiPLERustTask] = []
     if args.eval_every_steps > 0:
         dev_tasks = load_multiple_e_humaneval_rs(offset=args.dev_offset, limit=args.dev_limit)
     print(
-        f"[rlvr] algo={args.algo} phase={args.reward_phase} mgpo={use_mgpo} | "
+        f"[rlvr] algo={args.algo} phase={args.reward_phase} pass_focus={pass_focus} mgpo={use_mgpo} | "
         f"train={len(train_me_tasks)} MultiPL-E (offset={args.train_offset}) + {len(train_sys_tasks)} disjoint Systems "
-        f"(systems_ratio={args.systems_ratio}), dev={len(dev_tasks)} tasks (offset={args.dev_offset}); "
+        f"(systems_ratio={args.systems_ratio}), dev={len(dev_tasks)} MultiPL-E + {len(sys_dev_tasks)} Systems; "
         "blind test=[0..29] + 21 Cairn Systems.",
         flush=True,
     )
@@ -498,14 +505,61 @@ def main() -> int:
     best_ckpt_dir: Path | None = None
     dev_history: list[dict[str, Any]] = []
 
+    def _eval_dev_all() -> dict[str, float]:
+        d_me = _eval_dev_greedy(model, tok, dev_tasks)
+        if sys_dev_tasks:
+            s_comp = 0
+            s_pass = 0
+            model.eval()
+            if hasattr(model, "config"):
+                model.config.use_cache = True
+            eos_set = collect_eos_ids(tok, model)
+            for stask in sys_dev_tasks:
+                p_str = _render_prompt(tok, stask)
+                enc = tok(p_str, return_tensors="pt", add_special_tokens=False)
+                inp = enc["input_ids"].to(dev)
+                am = enc.get("attention_mask")
+                gkw: dict[str, Any] = {
+                    "input_ids": inp,
+                    "max_new_tokens": 768,
+                    "do_sample": False,
+                    "pad_token_id": pad_id,
+                    "use_cache": True,
+                }
+                if am is not None:
+                    gkw["attention_mask"] = am.to(dev)
+                with torch.no_grad():
+                    out_g = model.generate(**gkw)
+                g_ids = out_g[0, inp.shape[1] :].detach().cpu().tolist()
+                if eos_set:
+                    for ii, tid in enumerate(g_ids):
+                        if tid in eos_set:
+                            g_ids = g_ids[:ii]
+                            break
+                raw_s = tok.decode(g_ids, skip_special_tokens=True)
+                fsrc, ext = stitch_standalone_rust(raw_s, stask.test_harness)
+                sv = verify_rust_source(
+                    task_id=stask.task_id, full_source=fsrc, extracted_code=ext, use_clippy=True, length_penalty=False
+                )
+                s_comp += int(sv.compiled)
+                s_pass += int(sv.passed_tests)
+            ns = max(len(sys_dev_tasks), 1)
+            d_me["sys_dev_compile_pct"] = round(100.0 * s_comp / ns, 2)
+            d_me["sys_dev_pass_pct"] = round(100.0 * s_pass / ns, 2)
+            d_me["combined_dev_score"] = round(0.5 * d_me["dev_pass_pct"] + 0.5 * d_me["sys_dev_pass_pct"], 2)
+        else:
+            d_me["combined_dev_score"] = d_me["dev_pass_pct"]
+        return d_me
+
     if dev_tasks:
-        d0 = _eval_dev_greedy(model, tok, dev_tasks)
+        d0 = _eval_dev_all()
         d0["step"] = 0
         dev_history.append(d0)
-        best_dev_score = (d0["dev_pass_pct"], d0["dev_compile_pct"])
+        best_dev_score = (d0["combined_dev_score"], d0["dev_compile_pct"])
         print(
-            f"[rlvr dev step 000] pass@1={d0['dev_pass_pct']:.1f}% "
-            f"comp={d0['dev_compile_pct']:.1f}% toks={d0['dev_mean_tokens']:.1f}",
+            f"[rlvr dev step 000] me_pass={d0['dev_pass_pct']:.1f}% comp={d0['dev_compile_pct']:.1f}% "
+            f"sys_pass={d0.get('sys_dev_pass_pct', 0.0):.1f}% sys_comp={d0.get('sys_dev_compile_pct', 0.0):.1f}% "
+            f"comb={d0['combined_dev_score']:.1f}%",
             flush=True,
         )
 
@@ -519,7 +573,8 @@ def main() -> int:
                 model.config.use_cache = True
 
             chosen: list[MultiPLERustTask | RustSystemsTask] = []
-            n_sys = int(round(args.prompts_per_step * min(max(args.systems_ratio, 0.0), 1.0)))
+            ratio = min(max(args.systems_ratio, 0.0), 1.0)
+            n_sys = sum(1 for _ in range(args.prompts_per_step) if random.random() < ratio)
             n_me = max(0, args.prompts_per_step - n_sys)
             if n_sys > 0:
                 chosen.extend(random.sample(train_sys_tasks, k=min(n_sys, len(train_sys_tasks))))
@@ -562,6 +617,7 @@ def main() -> int:
                             "use_clippy": use_clippy,
                             "total_tokens": len(r_ids_list[g_idx]),
                             "length_penalty": length_penalty,
+                            "pass_focus": pass_focus,
                         }
                     )
                 verifs = verify_batch_parallel(batch_items, max_workers=min(4, args.group_size))
@@ -703,21 +759,21 @@ def main() -> int:
             )
 
             if dev_tasks and (step % args.eval_every_steps == 0 or step == args.steps):
-                d_res = _eval_dev_greedy(model, tok, dev_tasks)
+                d_res = _eval_dev_all()
                 d_res["step"] = step
                 dev_history.append(d_res)
                 (out_dir / "rlvr_dev_history.json").write_text(json.dumps(dev_history, indent=2), encoding="utf-8")
                 step_dir = out_dir / f"adapter_step_{step:03d}"
                 model.save_pretrained(step_dir)
                 tok.save_pretrained(step_dir)
-                score = (d_res["dev_pass_pct"], d_res["dev_compile_pct"])
+                score = (d_res["combined_dev_score"], d_res["dev_compile_pct"])
                 if score >= best_dev_score:
                     best_dev_score = score
                     best_ckpt_dir = step_dir
                 print(
-                    f"[rlvr dev step {step:03d}] pass@1={d_res['dev_pass_pct']:.1f}% "
-                    f"comp={d_res['dev_compile_pct']:.1f}% toks={d_res['dev_mean_tokens']:.1f} "
-                    f"(best={best_dev_score[0]:.1f}%)",
+                    f"[rlvr dev step {step:03d}] me_pass={d_res['dev_pass_pct']:.1f}% comp={d_res['dev_compile_pct']:.1f}% "
+                    f"sys_pass={d_res.get('sys_dev_pass_pct', 0.0):.1f}% sys_comp={d_res.get('sys_dev_compile_pct', 0.0):.1f}% "
+                    f"comb={d_res['combined_dev_score']:.1f}% (best={best_dev_score[0]:.1f}%)",
                     flush=True,
                 )
 

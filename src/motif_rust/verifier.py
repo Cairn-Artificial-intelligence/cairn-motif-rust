@@ -283,18 +283,25 @@ def compute_shaped_rust_reward(
     total_tokens: int = 0,
     target_tokens: int = 450,
     length_penalty: bool = True,
+    pass_focus: bool = False,
 ) -> float:
     """Compute dense, unhackable RLVR reward in [0.0, 1.0].
 
-    Two-Phase Long2Short support:
+    Modes:
+    - `pass_focus=True` (Motif-Rust v2): breaks the compile-only local optimum on Systems Rust:
+      0.00 fail | 0.15 compile | +0.05 clippy (max 0.20 if tests fail!) | +0.75 pass tests (+0.05 extra clippy = 1.00).
     - Phase 1 (`length_penalty=False`, accuracy-first):
       0.00 anti-cheat/compile fail | 0.25 compile | +0.10 clippy-clean | +0.65 pass tests (= 1.00)
-      Zero premature length compression (prevents hard-task regression observed in CAIRN-TR-2026-02).
     - Phase 2 (`length_penalty=True`, long2short):
       0.00 fail | 0.25 compile | +0.10 clippy-clean | +0.55 pass tests | +0.10 concise bonus ONLY on pass.
     """
     if not anti_cheat_clean or not compiled:
         return 0.0
+    if pass_focus:
+        reward = 0.15 + (0.05 if clippy_clean else 0.0)
+        if passed_tests:
+            reward += 0.75 + (0.05 if clippy_clean else 0.0)
+        return round(min(1.0, max(0.0, reward)), 4)
     reward = 0.25
     if clippy_clean:
         reward += 0.10
@@ -323,6 +330,7 @@ def verify_rust_source(
     total_tokens: int = 0,
     target_tokens: int = 450,
     length_penalty: bool = True,
+    pass_focus: bool = False,
 ) -> RustVerificationResult:
     """Compile and execute a complete Rust source file with `clippy-driver`/`rustc`."""
     if not extracted_code.strip():
@@ -458,6 +466,7 @@ def verify_rust_source(
                     total_tokens=total_tokens,
                     target_tokens=target_tokens,
                     length_penalty=length_penalty,
+                    pass_focus=pass_focus,
                 ),
                 extracted_code=extracted_code,
             )
@@ -472,6 +481,7 @@ def verify_rust_source(
             total_tokens=total_tokens,
             target_tokens=target_tokens,
             length_penalty=length_penalty,
+            pass_focus=pass_focus,
         )
         return RustVerificationResult(
             task_id=task_id,
