@@ -1,7 +1,7 @@
 {
   "report_id": "CAIRN-TR-2026-03",
   "title": "Motif-Rust: Compiler-Verified Compact Rust Specialists (2B-4B)",
-  "status": "in_progress",
+  "status": "verified",
   "repository": "https://github.com/Cairn-Artificial-intelligence/cairn-motif-rust",
   "verifier": {
     "toolchain_verified": "rustc 1.100.1 / clippy 0.1.100",
@@ -263,6 +263,42 @@
         "mean_tokens": 79.4,
         "mean_entropy": 0.199
       }
-    ]
+    ],
+    "local_rtx3050m_4gb": {
+      "device": "NVIDIA GeForce RTX 3050 Laptop GPU (4 GB, Windows 10, CUDA 13.5)",
+      "runtime": "llama.cpp b13559 (llama-server -np 1 -fa on)",
+      "q4_k_m": {
+        "gguf_mib": 1840.5,
+        "decode_8k_q8kv_tps": 76.77,
+        "decode_8k_ngram_refactor_tps": 96.65,
+        "peak_dedicated_vram_mib": 2897.0,
+        "dedicated_delta_mib": 2104.0,
+        "shared_gpu_delta_mib": 0.0,
+        "true_full_gpu": true,
+        "blind_multiple_e_compile_pct": 96.67,
+        "blind_multiple_e_pass_pct": 83.33,
+        "qr_pct": 96.15,
+        "delta_pp": -3.34,
+        "blind_systems_compile_pct": 42.86,
+        "blind_systems_pass_pct": 4.76,
+        "blind_systems_clippy_pct": 28.57
+      },
+      "q6_k": {
+        "gguf_mib": 2420.6,
+        "decode_8k_q8kv_tps": 61.36,
+        "decode_8k_ngram_refactor_tps": 76.44,
+        "peak_dedicated_vram_mib": 3477.0,
+        "dedicated_delta_mib": 2683.0,
+        "shared_gpu_delta_mib": 0.0,
+        "true_full_gpu": true,
+        "blind_multiple_e_compile_pct": 100.0,
+        "blind_multiple_e_pass_pct": 90.0,
+        "qr_pct": 103.84,
+        "delta_pp": 3.33,
+        "blind_systems_compile_pct": 66.67,
+        "blind_systems_pass_pct": 14.29,
+        "blind_systems_clippy_pct": 38.1
+      }
+    }
   }
 }

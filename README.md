@@ -13,7 +13,9 @@
 - **Full `156/156` Official `nuprl/MultiPL-E` (`humaneval-rs`, FP16, `repair=0`):** **`68.6%` Pass@1** (`+7.1 pp` vs Base `Qwen2.5-Coder-3B-Instruct` `61.5%`), **`88.5%` Compile@1**, **`81.4%` ClippyClean** (`+9.6 pp`), **`-27.3%` fewer tokens** (`109.2 → 79.4`).
 - **100% Blind `MultiPL-E [0..29]` (`N = 30`):** **`86.7%` Pass@1** (`+10.0 pp` vs Base, `+23.4 pp` vs `Qwen3.5-4B` & `MiniCPM5-2B`), **`100.0%` (`30/30`) Compile@1 & ClippyClean**.
 - **100% Blind `Cairn Rust Systems` (`N = 21`):** **`2.0×` Compile@1** (`28.6% → 57.1%`), **`4.0×` ClippyClean** (`9.5% → 38.1%`), **`5×` fewer borrow-checker errors** (`23.8% → 4.8%`).
-- **4 GB VRAM Consumer Packaging:** `motif-rust-3b-Q4_K_M.gguf` (`1.80 GiB` + `153 MiB` `Q8_0` KV @ `8K`) & `motif-rust-3b-Q6_K.gguf` (`2.36 GiB`) — **Tokenization Parity `3/3 PASS`**.
+- **4 GB VRAM Consumer Verification (`NVIDIA RTX 3050m 4 GB`, Windows 10, `llama.cpp b13559 CUDA 13.5`, `Tokenization Parity 3/3 PASS`, `0.0 MiB` Windows Shared GPU spillover):**
+  - **`Q6_K` (`2.36 GiB`, Recommended Quality Default):** **`90.0%`** Blind `MultiPL-E [0..29]` Pass@1 (`100.0%` Compile@1, `QR_q = 103.8%`), **`66.7%`** Blind Systems Compile@1 (`2.33×` Base), **`61.4 tok/s`** (`76.4 tok/s` refactoring w/ `ngram-simple`), `3477 MiB` Peak VRAM (`+2683 MiB` Δ, `0.0 MiB` Shared Δ).
+  - **`Q4_K_M` (`1.80 GiB`, Ultra-Light / Multitasking):** **`83.3%`** Blind `MultiPL-E [0..29]` Pass@1 (`96.7%` Compile@1, `QR_q = 96.2%`), **`76.8 tok/s`** (`96.7 tok/s` refactoring w/ `ngram-simple`), `2897 MiB` Peak VRAM (`+2104 MiB` Δ, `0.0 MiB` Shared Δ).
 
 ## Why `Motif-Rust`?
 

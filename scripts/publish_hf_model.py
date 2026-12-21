@@ -48,27 +48,33 @@ def render_model_card(
     report: dict[str, Any],
     *,
     matrix_q4: list[dict[str, Any]] | None = None,
+    matrix_q6: list[dict[str, Any]] | None = None,
     qr_q4: dict[str, Any] | None = None,
     qr_q6: dict[str, Any] | None = None,
 ) -> str:
     local_hw_section = ""
-    if matrix_q4 or qr_q4 or qr_q6:
+    if matrix_q4 or matrix_q6 or qr_q4 or qr_q6:
         lines = [
             "## Local Consumer Hardware Verification (`NVIDIA RTX 3050 Laptop GPU 4 GB`, Windows 10, `llama.cpp b13559 CUDA 13.5`)",
             "",
             "All local measurements are collected **headless** via `llama-server.exe -np 1 -fa on` while continuously polling **both** `nvidia-smi` Dedicated VRAM and Windows WDDM `\\GPU Adapter Memory(*)\\Shared Usage` to verify **true full-GPU execution** (zero silent system-RAM spillover).",
             "",
         ]
-        if matrix_q4:
+        for label, mat in (
+            ("`motif-rust-3b-Q6_K.gguf` (`2.36 GiB` — Recommended Quality Default)", matrix_q6),
+            ("`motif-rust-3b-Q4_K_M.gguf` (`1.80 GiB` — Ultra-Light / Multitasking)", matrix_q4),
+        ):
+            if not mat:
+                continue
             lines.extend(
                 [
-                    "### Hardware Matrix (`motif-rust-3b-Q4_K_M.gguf`, `1.80 GiB`)",
+                    f"### Hardware Matrix — {label}",
                     "",
                     "| Profile | Context | KV Cache | Speculation | Prompt tok/s | Decode tok/s | Peak Dedicated VRAM | Windows Shared Δ | True Full-GPU |",
                     "|---|---:|---|---|---:|---:|---:|---:|---|",
                 ]
             )
-            for row in matrix_q4:
+            for row in mat:
                 spec_lbl = "ngram-simple (4/16)" if row.get("ngram_spec") else "none"
                 if row.get("ngram_accept_rate_pct") is not None:
                     spec_lbl += f" ({row['ngram_accept_rate_pct']}% acc)"
@@ -83,26 +89,32 @@ def render_model_card(
         if qr_q4 or qr_q6:
             lines.extend(
                 [
-                    "### Local Quantization Retention (`QR_q = Pass@1_q / Pass@1_FP16`, Blind `MultiPL-E [0..29]`, Local `rustc + clippy`)",
+                    "### Local Quantization Retention (`QR_q = Pass@1_q / Pass@1_FP16`, Real Local `rustc 1.98 + clippy`)",
                     "",
-                    "| Quantization | GGUF Size | Blind `[0..29]` Compile@1 | Blind `[0..29]` Pass@1 | Blind `[0..29]` ClippyClean | `QR_q` Retention | `Δ_q` vs FP16 | Local Decode | Peak Dedicated VRAM | True Full-GPU |",
-                    "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|",
-                    "| FP16 (Reference, Kaggle T4) | 5.75 GiB | 100.0% | 86.7% | 100.0% | 100.0% | `0.0 pp` | 13.5 tok/s | — | — |",
+                    "| Precision | Size | Blind `MultiPL-E [0..29]` Comp | Blind `MultiPL-E [0..29]` Pass@1 | `QR_q` (`Δ_q`) | Blind `Systems (21)` Comp | Blind `Systems (21)` Pass@1 | Local Decode | Peak VRAM | Shared Δ |",
+                    "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+                    "| FP16 Reference (Kaggle T4) | 5.75 GiB | 100.0% | 86.7% | 100.0% (`0.0 pp`) | 57.1% | 9.5% | 13.5 tok/s | — | — |",
                 ]
             )
             for qobj in (qr_q4, qr_q6):
                 if not qobj:
                     continue
                 ms = (qobj.get("suites") or {}).get("multiple_e_humaneval_rs") or {}
+                sy = (qobj.get("suites") or {}).get("cairn_systems") or {}
                 qr = ms.get("quantization_retention") or {}
                 mem = qobj.get("memory") or {}
                 lines.append(
                     f"| **`{qobj['quantization']}`** | {qobj['gguf_size_mib'] / 1024:.2f} GiB "
                     f"| {ms.get('compile_at_1_pct', 0):.1f}% | **{ms.get('pass_at_1_pct', 0):.1f}%** "
-                    f"| {ms.get('clippy_clean_pct', 0):.1f}% | **{qr.get('qr_pct', 0):.1f}%** "
-                    f"| `{qr.get('delta_pp', 0):+.1f} pp` | **{ms.get('mean_decode_tps', 0):.1f} tok/s** "
-                    f"| {mem.get('peak_dedicated_mib', 0):.0f} MiB | {'✅' if mem.get('true_full_gpu') else '❌'} |"
+                    f"| **{qr.get('qr_pct', 0):.1f}%** (`{qr.get('delta_pp', 0):+.1f} pp`) "
+                    f"| **{sy.get('compile_at_1_pct', 0):.1f}%** | **{sy.get('pass_at_1_pct', 0):.1f}%** "
+                    f"| **{ms.get('mean_decode_tps', 0):.1f} tok/s** "
+                    f"| {mem.get('peak_dedicated_mib', 0):.0f} MiB | {mem.get('shared_delta_mib', 0):.1f} MiB |"
                 )
+            lines.append("")
+            lines.append(
+                "*(Note: on `N = 30`, the `+3.3 pp` [`+1` task] difference between local `Q6_K` and cloud `FP16` reflects minor greedy tie-breaking differences between `llama.cpp CUDA sm_86` and `PyTorch Turing FP16` kernels. Crucially, `Q6_K` fits 100% inside `4 GB VRAM` with `0.0 MiB` Windows Shared spillover and avoids the `-14.2 pp` Systems Rust compilation dip seen in `Q4_K_M`.)*"
+            )
             lines.append("")
         local_hw_section = "\n".join(lines) + "\n"
 
@@ -212,21 +224,24 @@ To maintain strict scientific transparency, we separate the **100% blind held-ou
 
 ## Quickstart (Local Consumer GPU — `4 GB VRAM`)
 
-### `llama.cpp` (`RTX 3050m 4 GB` Recommended Profile)
+### `llama.cpp` (`RTX 3050m 4 GB` Recommended Profiles)
 ```bash
-# Q4_K_M (1.80 GiB) + Q8_0 KV @ 8K context (~153 MiB KV) + Flash Attention
-llama-server -m motif-rust-3b-Q4_K_M.gguf -ngl 99 -c 8192 -np 1 -fa on -ctk q8_0 -ctv q8_0 --jinja
+# Recommended Quality Default: Q6_K (2.36 GiB, 61.4-76.4 tok/s, 3477 MiB Peak VRAM, 0.0 MiB Shared spillover)
+llama-server -m motif-rust-3b-Q6_K.gguf -ngl 99 -c 8192 -np 1 -fa on -ctk q8_0 -ctv q8_0 --jinja --spec-type ngram-simple --spec-ngram-simple-size-n 4 --spec-ngram-simple-size-m 16
+
+# Ultra-Light / Multitasking: Q4_K_M (1.80 GiB, 76.8-96.7 tok/s, 2897 MiB Peak VRAM, 0.0 MiB Shared spillover)
+llama-server -m motif-rust-3b-Q4_K_M.gguf -ngl 99 -c 8192 -np 1 -fa on -ctk q8_0 -ctv q8_0 --jinja --spec-type ngram-simple --spec-ngram-simple-size-n 4 --spec-ngram-simple-size-m 16
 ```
 
 ### Ollama
 ```bash
-ollama create motif-rust-3b -f Modelfile.Q4_K_M
+ollama create motif-rust-3b -f Modelfile.Q6_K
 ollama run motif-rust-3b "Implement a safe generic RingBuffer<T> in Rust 2021 with zero unsafe."
 ```
 
 ### Files Included
-- `motif-rust-3b-Q4_K_M.gguf` (`1.80 GiB`) — default for `4 GB VRAM` GPUs (`8K` context with `Q8_0` KV)
-- `motif-rust-3b-Q6_K.gguf` (`2.36 GiB`) — near-lossless for `4–8 GB VRAM` GPUs
+- `motif-rust-3b-Q6_K.gguf` (`2.36 GiB`) — **recommended quality default** even on `4 GB VRAM` GPUs (zero Systems Rust quantization loss, `0.0 MiB` Shared spillover)
+- `motif-rust-3b-Q4_K_M.gguf` (`1.80 GiB`) — ultra-fast / multitasking profile (`76.8–96.7 tok/s` on `RTX 3050m 4 GB`)
 - `Modelfile.Q4_K_M`, `Modelfile.Q6_K` — ready-to-import Ollama configs
 - `adapter_rlvr/` — original LoRA (`r=32, alpha=64`) Stage B RLVR weights on top of `Qwen/Qwen2.5-Coder-3B-Instruct`
 - `tokenization_parity.json` — verified `3/3 PASS` Token ID parity proof (`HF` vs `llama-tokenize`)
@@ -259,10 +274,11 @@ def main() -> int:
     report = json.loads((repo_root / "report.json").read_text(encoding="utf-8"))
     bench_dir = repo_root / args.local_bench_dir
     matrix_q4 = json.loads((bench_dir / "matrix_q4_k_m.json").read_text(encoding="utf-8")) if (bench_dir / "matrix_q4_k_m.json").exists() else None
+    matrix_q6 = json.loads((bench_dir / "matrix_q6_k.json").read_text(encoding="utf-8")) if (bench_dir / "matrix_q6_k.json").exists() else None
     qr_q4 = json.loads((bench_dir / "qr_eval_q4_k_m.json").read_text(encoding="utf-8")) if (bench_dir / "qr_eval_q4_k_m.json").exists() else None
     qr_q6 = json.loads((bench_dir / "qr_eval_q6_k.json").read_text(encoding="utf-8")) if (bench_dir / "qr_eval_q6_k.json").exists() else None
 
-    card = render_model_card(report, matrix_q4=matrix_q4, qr_q4=qr_q4, qr_q6=qr_q6)
+    card = render_model_card(report, matrix_q4=matrix_q4, matrix_q6=matrix_q6, qr_q4=qr_q4, qr_q6=qr_q6)
     stage_dir = repo_root / "runs" / "hf_release_card"
     stage_dir.mkdir(parents=True, exist_ok=True)
     card_path = stage_dir / "README.md"
@@ -296,7 +312,7 @@ def main() -> int:
         (gguf_dir / "Modelfile.Q4_K_M", "Modelfile.Q4_K_M"),
         (gguf_dir / "Modelfile.Q6_K", "Modelfile.Q6_K"),
     ]
-    for name in ("matrix_q4_k_m.json", "qr_eval_q4_k_m.json", "qr_eval_q6_k.json", "cairn_trace_q4_k_m.jsonl", "cairn_trace_q6_k.jsonl"):
+    for name in ("matrix_q4_k_m.json", "matrix_q6_k.json", "qr_eval_q4_k_m.json", "qr_eval_q6_k.json", "cairn_trace_q4_k_m.jsonl", "cairn_trace_q6_k.jsonl"):
         fp = bench_dir / name
         if fp.exists():
             uploads.append((fp, f"local_rtx3050m/{name}"))

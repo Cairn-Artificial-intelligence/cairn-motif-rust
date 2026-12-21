@@ -1,6 +1,6 @@
 # CAIRN-TR-2026-03 — `Motif-Rust`: Compiler-Verified Compact Rust Specialists (`2B–4B`)
 
-**Status:** Stage A SFT + Stage B Compiler-in-the-Loop RLVR + Stage C Full `156/156` MultiPL-E & GGUF (`Q4_K_M` / `Q6_K`) Export **COMPLETE (`68.6%` Full 156 Pass@1 / `+7.1 pp`, `86.7%` Blind `[0..29]` Pass@1 / `100.0%` Blind Compile@1 & ClippyClean, Tokenization Parity `3/3 PASS`)** — Local `RTX 3050m 4 GB` Hardware + `QR_q` Verification & HF Release Next!  
+**Status:** **COMPLETE (`CAIRN-TR-2026-03` VERIFIED END-TO-END)** — Full `156/156` MultiPL-E (`68.6%` Pass@1, `+7.1 pp`), `100.0%` Blind Compile@1 & ClippyClean, Tokenization Parity `3/3 PASS`, and Real Local **`RTX 3050m 4 GB`** Hardware + `QR_q` Verification Complete (`Q6_K`: `90.0%` Blind Pass@1, `66.7%` Systems Compile@1, `61.4–76.4 tok/s`, `3477 MiB` VRAM, `0.0 MiB` Shared Δ; `Q4_K_M`: `83.3%` Blind Pass@1, `76.8–96.7 tok/s`, `2897 MiB` VRAM, `0.0 MiB` Shared Δ)!  
 **Lab:** [Cairn Artificial Intelligence](https://cairnlab.cv) · **Hub:** [huggingface.co/CairnLab](https://huggingface.co/CairnLab)
 
 ![Motif-Rust-3B Evaluation Results](assets/motif_rust_3b_results.png)
@@ -89,3 +89,37 @@ To guarantee **zero-leakage transparency**, we evaluate all three FP16 checkpoin
 - **`motif-rust-3b-Q6_K.gguf`:** `2,538,167,008` bytes (**`2.36 GiB`**, `6.56 BPW`, near-lossless for `4 GB–8 GB` GPUs).
 - **Mandatory `Tokenization Parity Test`:** **`3/3 PASS (all_passed=True)`** — exact byte-for-byte Token ID parity between Hugging Face `apply_chat_template` and `llama-tokenize --no-bos --ids` on the exported GGUF across single-turn, multi-turn repair, and Rust lifetime (`Cow<'a, str>`) prompts.
 - **License Notice:** Cairn training code, verifier, and evaluation suites are **Apache-2.0**; merged derivative weights inherit the base model's **`qwen-research`** license (`Qwen/Qwen2.5-Coder-3B-Instruct`).
+
+---
+
+## 6. Real Local Consumer Hardware Verification (`NVIDIA RTX 3050 Laptop GPU 4 GB`, Windows 10)
+
+Measured **headless** via `llama.cpp b13559` (`CUDA 13.5`, `sm_86`, `llama-server.exe -np 1 -fa on`) while continuously polling **both** `nvidia-smi` Dedicated VRAM and Windows WDDM `\GPU Adapter Memory(*)\Shared Usage` (Windows idle baseline: `793–794 MiB` Dedicated, `437–445 MiB` Shared). Every configuration below verified **`shared_delta = 0.0 MiB`** (**100% True Full-GPU execution**, zero silent system-RAM spillover).
+
+### A. Hardware Speed & Memory Matrix (`Q4_K_M` vs `Q6_K` on `RTX 3050m 4 GB`)
+
+| Quantization | Profile | Context | KV Cache | Speculation | Prompt tok/s | Decode tok/s | Peak Dedicated VRAM (+Δ) | Windows Shared Δ | True Full-GPU |
+|---|---|---:|---|---|---:|---:|---:|---:|---|
+| `Q4_K_M` (`1.80 GiB`) | `A_f16kv_4k` | `4096` | `f16` | none | `1,045.4` | **78.38** | `2873 MiB` (`+2080`) | **0.0 MiB** | ✅ |
+| `Q4_K_M` (`1.80 GiB`) | `B_q8kv_4k` | `4096` | `q8_0` | none | `1,200.4` | **76.62** | `2819 MiB` (`+2026`) | **0.0 MiB** | ✅ |
+| `Q4_K_M` (`1.80 GiB`) | `C_q8kv_8k` | `8192` | `q8_0` | none | `1,339.0` | **76.77** | `2895 MiB` (`+2102`) | **0.0 MiB** | ✅ |
+| `Q4_K_M` (`1.80 GiB`) | `D_q8kv_8k_ngram_scratch` | `8192` | `q8_0` | `ngram-simple` (`14.0%` acc) | `1,210.2` | **79.48** (`+3.5%`) | `2895 MiB` (`+2102`) | **0.0 MiB** | ✅ |
+| `Q4_K_M` (`1.80 GiB`) | `E_q8kv_8k_ngram_refactor` | `8192` | `q8_0` | `ngram-simple` (`32.6%` acc) | `1,622.6` | **96.65** (`+25.9%`) | `2895 MiB` (`+2102`) | **0.0 MiB** | ✅ |
+| `Q6_K` (`2.36 GiB`) | `A_f16kv_4k` | `4096` | `f16` | none | `1,186.0` | **62.62** | `3455 MiB` (`+2661`) | **0.0 MiB** | ✅ |
+| `Q6_K` (`2.36 GiB`) | `B_q8kv_4k` | `4096` | `q8_0` | none | `1,218.4` | **61.45** | `3401 MiB` (`+2607`) | **0.0 MiB** | ✅ |
+| **`Q6_K` (`2.36 GiB`)** | **`C_q8kv_8k` (Recommended)** | **`8192`** | **`q8_0`** | none | `1,219.3` | **61.36** | **`3477 MiB` (`+2683`)** | **0.0 MiB** | ✅ |
+| `Q6_K` (`2.36 GiB`) | `D_q8kv_8k_ngram_scratch` | `8192` | `q8_0` | `ngram-simple` (`14.0%` acc) | `1,217.0` | **63.76** (`+3.9%`) | `3477 MiB` (`+2683`) | **0.0 MiB** | ✅ |
+| **`Q6_K` (`2.36 GiB`)** | **`E_q8kv_8k_ngram_refactor`** | **`8192`** | **`q8_0`** | `ngram-simple` (`32.6%` acc) | `1,484.6` | **76.44** (`+24.6%`) | `3477 MiB` (`+2683`) | **0.0 MiB** | ✅ |
+
+### B. Local Quantization Retention (`QR_q`, `8K Q8_0 KV`, Real Local `rustc 1.98 + clippy 0.1.98`)
+
+| Precision / Variant | Size | Blind `MultiPL-E [0..29]` Comp | Blind `MultiPL-E [0..29]` Pass@1 | `QR_q` (`Δ_q`) | Blind `Systems (21)` Comp | Blind `Systems (21)` Pass@1 | Blind `Systems (21)` ClippyClean | Mean Decode | Peak VRAM | Shared Δ |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| FP16 Reference (Kaggle T4) | 5.75 GiB | 100.0% | 86.7% (`26/30`) | `100.0%` (`0.0`) | 57.1% (`12/21`) | 9.5% (`2/21`) | 38.1% | 13.5 tok/s | — | — |
+| `Q4_K_M` (`RTX 3050m 4 GB`) | 1.80 GiB | 96.7% (`29/30`) | **83.3%** (`25/30`) | `96.2%` (`-3.3 pp`) | 42.9% (`9/21`) | 4.8% (`1/21`) | 28.6% | **75.1 tok/s** | **2897 MiB** | **0.0 MiB** |
+| **`Q6_K` (`RTX 3050m 4 GB`)** | **2.36 GiB** | **100.0%** (`30/30`!) | **90.0%** (`27/30`!) | **`103.8%`** (`+3.3 pp`*) | **66.7%** (`14/21`, `2.33×` Base!) | **14.3%** (`3/21`!) | **38.1%** (`4.0×` Base!) | **60.7 tok/s** | **3477 MiB** | **0.0 MiB** |
+
+**Key Consumer-Hardware Findings:**
+1. **`Q6_K` Is the Clear Default for `3B` Systems Rust Even on `4 GB VRAM`:** Thanks to `Qwen2.5-Coder-3B`'s lean `2 KV heads` (`36 KiB/tok` FP16 → `76 MiB` measured delta from `4K → 8K` in `Q8_0` KV), `motif-rust-3b-Q6_K.gguf` (`2.36 GiB`) fits **100% inside 4096 MiB VRAM** (`3477 MiB` peak, `618 MiB` free headroom, **`0.0 MiB` Windows Shared GPU spillover**) at **`61.4–76.4 tok/s`** (`4.5×–5.7×` faster than cloud T4 FP16).
+2. **Systems Rust Quantization Sensitivity:** On complex `250+`-token trait/lifetime synthesis (`Cairn Systems`), `Q4_K_M` loses `-14.2 pp` Compile@1 (`57.1% → 42.9%`) and drops Pass@1 (`9.5% → 4.8%`), whereas `Q6_K` completely eliminates quantization loss (`66.7%` Compile@1, `38.1%` ClippyClean, `14.3%` Pass@1) and hits `100.0%` Compile@1 / `90.0%` Pass@1 on blind `MultiPL-E [0..29]`. *(Note on `*`: `+3.3 pp` = 1 task on `N=30`, attributable to greedy tie-breaking differences between `llama.cpp CUDA sm_86` and `PyTorch Turing FP16` kernels — not an assertion that quantization inherently creates knowledge.)*
+3. **N-gram Speculation Validated Empirically:** `llama.cpp b13559` `--spec-type ngram-simple` (`n=4, m=16`) adds **`0 MiB` VRAM overhead**, speeds up even from-scratch generation slightly (`+3.5%–3.9%` at `14.0%` accept), and boosts Rust refactoring by **`+24.6%–25.9%`** (`61.4 → 76.4 tok/s` on `Q6_K`; `76.8 → 96.7 tok/s` on `Q4_K_M` at `32.6%` accept).
