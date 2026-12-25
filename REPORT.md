@@ -1,6 +1,6 @@
 # CAIRN-TR-2026-03 — `Motif-Rust`: Compiler-Verified Compact Rust Specialists (`2B–4B`)
 
-**Status:** **COMPLETE (`CAIRN-TR-2026-03` VERIFIED END-TO-END)** — Full `156/156` MultiPL-E (`68.6%` Pass@1, `+7.1 pp`), `100.0%` Blind Compile@1 & ClippyClean, Tokenization Parity `3/3 PASS`, and Real Local **`RTX 3050m 4 GB`** Hardware + `QR_q` Verification Complete (`Q6_K`: `90.0%` Blind Pass@1, `66.7%` Systems Compile@1, `61.4–76.4 tok/s`, `3477 MiB` VRAM, `0.0 MiB` Shared Δ; `Q4_K_M`: `83.3%` Blind Pass@1, `76.8–96.7 tok/s`, `2897 MiB` VRAM, `0.0 MiB` Shared Δ)!  
+**Status:** **COMPLETE (`CAIRN-TR-2026-03` VERIFIED END-TO-END)** — Full `156/156` MultiPL-E (`68.6%` Pass@1, `+7.1 pp`), `100.0%` Blind Compile@1 & ClippyClean, Tokenization Parity `3/3 PASS`, and Real Local **`RTX 3050m 4 GB`** Hardware + `QR_q` Verification Complete (`Q6_K`: `90.0%` Blind Pass@1, `66.7%` Systems Compile@1, `61.4–76.4 tok/s`, `3477 MiB` VRAM, `0.0 MiB` Shared Δ; `Q4_K_M`: `83.3%` Blind Pass@1, `76.8–96.7 tok/s`, `2897 MiB` VRAM, `0.0 MiB` Shared Δ).  
 **Lab:** [Cairn Artificial Intelligence](https://cairnlab.cv) · **Hub:** [huggingface.co/CairnLab](https://huggingface.co/CairnLab)
 
 ![Motif-Rust-3B Evaluation Results](assets/motif_rust_3b_results.png)
@@ -9,7 +9,7 @@
 
 ## 1. Objective
 
-Build genuinely surprising `2B–4B` local Rust coding models (`Q4_K_M` GGUF `< 3 GB VRAM`, fast on home laptops such as `RTX 3050m 4 GB`) that **match or outperform larger general-purpose peers** on external standard Rust benchmarks (`nuprl/MultiPL-E humaneval-rs`, `SYSUSELab/RustEvo2`) and strict safe-systems engineering tasks (`rustc` borrow-checker + `clippy -D warnings` + zero-`unsafe`).
+Build compact `2B–4B` local Rust coding models (`Q4_K_M` / `Q6_K` GGUF `< 3 GB VRAM`, fast on home laptops such as `RTX 3050m 4 GB`) that **match or outperform larger general-purpose peers** on external standard Rust benchmarks (`nuprl/MultiPL-E humaneval-rs`, `SYSUSELab/RustEvo2`) and strict safe-systems engineering tasks (`rustc` borrow-checker + `clippy -D warnings` + zero-`unsafe`).
 
 ## 2. Verifier & Anti-Cheat Architecture (Verified on `rustc 1.100.1` / `clippy 0.1.100`)
 
@@ -59,10 +59,10 @@ Trained LoRA (`r=32, α=64, all-linear`, FP32 master weights, `lr=1.2e-4`, cosin
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | `MultiPL-E humaneval-rs` (`0..29`, N=30) | Base `Qwen2.5-Coder-3B-Instruct` | 86.7% | 76.7% | 83.3% | 70.0% | 0.0% | 86.3 | 0.130 |
 | `MultiPL-E humaneval-rs` (`0..29`, N=30) | **`Motif-Rust-3B` Stage A SFT** | 96.7% (`+10.0`) | **86.7%** (`+10.0`) | **90.0%** (`+6.7`) | 96.7% (`+26.7`) | **0.0%** | **54.0** (`-37.4%`) | 0.196 |
-| `MultiPL-E humaneval-rs` (`0..29`, N=30) | **`Motif-Rust-3B` Stage B RLVR** | **100.0%** (`30/30`!) | **86.7%** (`+10.0`) | 86.7% | **100.0%** (`30/30`!) | **0.0%** | 55.7 (`-35.5%`) | **0.177** |
+| `MultiPL-E humaneval-rs` (`0..29`, N=30) | **`Motif-Rust-3B` Stage B RLVR** | **100.0%** (`30/30`) | **86.7%** (`+10.0`) | 86.7% | **100.0%** (`30/30`) | **0.0%** | 55.7 (`-35.5%`) | **0.177** |
 | `Cairn Rust Systems` (N=21) | Base `Qwen2.5-Coder-3B-Instruct` | 28.6% | **19.1%** | 23.8% | 9.5% | 23.8% | 283.3 | 0.179 |
 | `Cairn Rust Systems` (N=21) | **`Motif-Rust-3B` Stage A SFT** | 52.4% (`+23.8`) | 9.5% | **23.8%** | 23.8% (`2.5×`) | **4.8%** (`5×↓`) | 245.9 | 0.194 |
-| `Cairn Rust Systems` (N=21) | **`Motif-Rust-3B` Stage B RLVR** | **57.1%** (`2.0×`!) | 9.5% | **23.8%** | **38.1%** (`4.0×`!) | **4.8%** (`5×↓`) | **242.6** | **0.180** |
+| `Cairn Rust Systems` (N=21) | **`Motif-Rust-3B` Stage B RLVR** | **57.1%** (`2.0×`) | 9.5% | **23.8%** | **38.1%** (`4.0×`) | **4.8%** (`5×↓`) | **242.6** | **0.180** |
 
 **Key Stage A → Stage B Takeaways:**
 1. **Zero Compile Errors on Blind `MultiPL-E` (`30/30` = `100.0%` Compile@1 & `100.0%` ClippyClean):** Stage A SFT lifted Pass@1 `+10.0 pp` (`76.7% → 86.7%`, `+23.4 pp` above `Qwen3.5-4B` & `MiniCPM5-2B`) while cutting tokens `-37.4%`, and Stage B Compiler-in-the-Loop RLVR (`dapo_drgrpo + MGPO + 80/20 + Phase-1 accuracy`, `40` steps × `G=4` on `110` disjoint MultiPL-E + `20` disjoint Systems tasks) eliminated the last remaining compile & Clippy warning while tightening token entropy (`0.196 → 0.177`).
@@ -82,7 +82,7 @@ To guarantee **zero-leakage transparency**, we evaluate all three FP16 checkpoin
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | `Qwen2.5-Coder-3B-Instruct` (Base) | **61.5%** (`96/156`) | 85.9% | 71.8% | **76.7%** (`23/30`) | 86.7% | 68.8% | 56.4% | 3.2% | 109.2 | 0.141 |
 | `Motif-Rust-3B` (Stage A SFT — *100% blind on all 156*) | **63.5%** (`99/156`, `+2.0`) | 82.0% | 77.6% (`+5.8`) | **86.7%** (`26/30`, **`+10.0`**) | 96.7% | **81.2%** (`+12.4`) | 54.5% | **2.6%** | **75.1** (`-31.2%`) | 0.217 |
-| **`Motif-Rust-3B` (Stage B RLVR — Release)** | **68.6%** (`107/156`, **`+7.1`**) | **88.5%** (`+2.6`) | **81.4%** (`+9.6`) | **86.7%** (`26/30`, **`+10.0`**) | **100.0%** (`30/30`!) | **81.2%** (`+12.4`) | **61.8%** (`+5.4`) | **2.6%** | 79.4 (`-27.3%`) | 0.199 |
+| **`Motif-Rust-3B` (Stage B RLVR — Release)** | **68.6%** (`107/156`, **`+7.1`**) | **88.5%** (`+2.6`) | **81.4%** (`+9.6`) | **86.7%** (`26/30`, **`+10.0`**) | **100.0%** (`30/30`) | **81.2%** (`+12.4`) | **61.8%** (`+5.4`) | **2.6%** | 79.4 (`-27.3%`) | 0.199 |
 
 ### Verified Local Deployment Artifacts (`ggml-org/llama.cpp`)
 - **`motif-rust-3b-Q4_K_M.gguf`:** `1,929,911,008` bytes (**`1.80 GiB`**, recommended default for `4 GB VRAM` GPUs with `Q8_0` KV @ `8K` = `153 MiB`).
@@ -117,7 +117,7 @@ Measured **headless** via `llama.cpp b13559` (`CUDA 13.5`, `sm_86`, `llama-serve
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | FP16 Reference (Kaggle T4) | 5.75 GiB | 100.0% | 86.7% (`26/30`) | `100.0%` (`0.0`) | 57.1% (`12/21`) | 9.5% (`2/21`) | 38.1% | 13.5 tok/s | — | — |
 | `Q4_K_M` (`RTX 3050m 4 GB`) | 1.80 GiB | 96.7% (`29/30`) | **83.3%** (`25/30`) | `96.2%` (`-3.3 pp`) | 42.9% (`9/21`) | 4.8% (`1/21`) | 28.6% | **75.1 tok/s** | **2897 MiB** | **0.0 MiB** |
-| **`Q6_K` (`RTX 3050m 4 GB`)** | **2.36 GiB** | **100.0%** (`30/30`!) | **90.0%** (`27/30`!) | **`103.8%`** (`+3.3 pp`*) | **66.7%** (`14/21`, `2.33×` Base!) | **14.3%** (`3/21`!) | **38.1%** (`4.0×` Base!) | **60.7 tok/s** | **3477 MiB** | **0.0 MiB** |
+| **`Q6_K` (`RTX 3050m 4 GB`)** | **2.36 GiB** | **100.0%** (`30/30`) | **90.0%** (`27/30`) | **`103.8%`** (`+3.3 pp`*) | **66.7%** (`14/21`, `2.33×` Base) | **14.3%** (`3/21`) | **38.1%** (`4.0×` Base) | **60.7 tok/s** | **3477 MiB** | **0.0 MiB** |
 
 **Key Consumer-Hardware Findings:**
 1. **`Q6_K` Is the Clear Default for `3B` Systems Rust Even on `4 GB VRAM`:** Thanks to `Qwen2.5-Coder-3B`'s lean `2 KV heads` (`36 KiB/tok` FP16 → `76 MiB` measured delta from `4K → 8K` in `Q8_0` KV), `motif-rust-3b-Q6_K.gguf` (`2.36 GiB`) fits **100% inside 4096 MiB VRAM** (`3477 MiB` peak, `618 MiB` free headroom, **`0.0 MiB` Windows Shared GPU spillover**) at **`61.4–76.4 tok/s`** (`4.5×–5.7×` faster than cloud T4 FP16).
@@ -155,6 +155,6 @@ To test whether a targeted second-stage Systems-repair curriculum could convert 
 | `Motif-Rust-3B v2` (Systems-Repair Ablation) | 96.7% (`29/30`) | 83.3% (`25/30`) | 93.3% (`28/30`) | 47.6% (`10/21`) | **14.3%** (`3/21`, `+4.8`) | 19.1% (`4/21`) | 23.8% (`5/21`) | 14.3% |
 
 **Release & Scientific Verdict (Zero Spin):**
-1. **`Motif-Rust-3B v1` Remains the Official Production Release (`CairnLab/motif-rust-3b`):** While `v2` lifted FP16 blind Systems raw Pass@1 by `+4.8 pp` (`9.5% → 14.3%`), it regressed on `7/8` blind metrics (`-3.4 pp` MultiPL-E Pass@1, `-9.5 pp` Systems Compile@1, `-14.3 pp` ClippyClean, `3×` more borrow-checker errors), and `v1 Q6_K` on `RTX 3050m` already achieves `14.3%` blind Systems Pass@1 alongside `66.7%` Systems Compile@1 and `90.0%` (`100%` Compile) MultiPL-E! We therefore keep `v1` as the release artifact and do **not** promote `v2`.
+1. **`Motif-Rust-3B v1` Remains the Official Production Release (`CairnLab/motif-rust-3b`):** While `v2` lifted FP16 blind Systems raw Pass@1 by `+4.8 pp` (`9.5% → 14.3%`), it regressed on `7/8` blind metrics (`-3.4 pp` MultiPL-E Pass@1, `-9.5 pp` Systems Compile@1, `-14.3 pp` ClippyClean, `3×` more borrow-checker errors), and `v1 Q6_K` on `RTX 3050m` already achieves `14.3%` blind Systems Pass@1 alongside `66.7%` Systems Compile@1 and `90.0%` (`100%` Compile) MultiPL-E. We therefore keep `v1` as the release artifact and do **not** promote `v2`.
 2. **Empirically Confirmed Rule for Small Models (`≤4B`):** Repeating **only `62` self-distilled trajectories** at a `50%` SFT replay ratio causes sharp dev memorization (`+12.5 pp` dev) while eroding broad compiler/borrow-checker generalization (directly reproducing the `Phi-4-mini / LIMO <1,000`-sample warning). Breaking the `25%+` blind Systems ceiling requires **thousands of diverse multi-crate Rust verification tasks** (not `<100` self-mined pairs) and a fresher 2026 base architecture.
 3. **Permanent Engineering Win:** Batched `num_return_sequences=G` RLVR generation (`scripts/train_rlvr_rust.py`, commit `999ee71`) delivered a verified **`3.7×` T4 speedup** (`~350s → ~100s/step`, `100%` GPU utilization, `8.3 GiB` peak VRAM) that transfers directly to **`Motif-UI-4B`** and **`Chord-4B`**.
