@@ -1,0 +1,41 @@
+{
+  "title": "When Domain Compression Breaks General Reasoning: Compiler-Verified Rust Post-Training and Failure Modes of 3B Models on Consumer 4 GB GPUs",
+  "upload_type": "publication",
+  "publication_type": "preprint",
+  "publication_date": "2026-12-25",
+  "description": "Empirical post-mortem and consolidated technical report of Motif-Rust-3B v1 and v2 (post-trained from Qwen2.5-Coder-3B-Instruct using deterministic rustc/clippy-driver verification). On blind MultiPL-E humaneval-rs [0..29], v1 hits 100.0% (30/30) Compile@1 & ClippyClean and 86.7% FP16 / 90.0% Q6_K Pass@1 (68.6% on full 156/156), 66.0% raw / 74.0% +R1 on blind SYSUSELab/RustEvo2 (N=50), and 61.4-76.4 tok/s on a consumer RTX 3050m 4 GB GPU with 0.0 MiB Windows WDDM Shared GPU spillover. Honestly documents five root failure modes: non-thinking base selection, v2 small-pool self-distillation collapse (62 pairs at 50% replay: +12.5 pp dev, 7/8 blind regressions), sparse-reward short-horizon RLVR, domain-compression amnesia (placeholder stubs and upstream identity leakage), and the Q4_K_M vs Q6_K quantization cliff on Systems Rust (-23.8 pp Compile@1).",
+  "creators": [
+    {
+      "name": "Cairn Artificial Intelligence",
+      "affiliation": "Independent Open Research Lab (cairnlab.cv)"
+    }
+  ],
+  "keywords": [
+    "large language models",
+    "Rust",
+    "RLVR",
+    "Dr.GRPO",
+    "compiler-in-the-loop",
+    "post-mortem",
+    "quantization",
+    "GGUF",
+    "consumer GPU",
+    "RTX 3050",
+    "OPSD"
+  ],
+  "license": "cc-by-4.0",
+  "access_right": "open",
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/Cairn-Artificial-intelligence/cairn-motif-rust",
+      "relation": "isSupplementedBy",
+      "scheme": "url"
+    },
+    {
+      "identifier": "https://huggingface.co/CairnLab/motif-rust-3b",
+      "relation": "isSupplementedBy",
+      "scheme": "url"
+    }
+  ],
+  "notes": "Technical Report CAIRN-TR-2026-03B (consolidating CAIRN-TR-2026-03). Code is Apache-2.0; merged Motif-Rust-3B weights inherit qwen-research from Qwen2.5-Coder-3B-Instruct."
+}

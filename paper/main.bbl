@@ -1,0 +1,80 @@
+\begin{thebibliography}{11}
+\providecommand{\natexlab}[1]{#1}
+\providecommand{\url}[1]{\texttt{#1}}
+\expandafter\ifx\csname urlstyle\endcsname\relax
+  \providecommand{\doi}[1]{doi: #1}\else
+  \providecommand{\doi}{doi: \begingroup \urlstyle{rm}\Url}\fi
+
+\bibitem[Cassano et~al.(2023)Cassano, Gouwar, Nguyen, Nguyen, Phipps-Costin,
+  Pinckney, Yee, Zi, Anderson, Feldman, Guha, Greenberg, and
+  Jangda]{benallal2022multiple}
+Federico Cassano, John Gouwar, Daniel Nguyen, Sydney Nguyen, Luna
+  Phipps-Costin, Donald Pinckney, Ming-Ho Yee, Yangtian Zi, Carolyn~Jane
+  Anderson, Molly~Q Feldman, Arjun Guha, Michael Greenberg, and Abhinav Jangda.
+\newblock Multipl-e: A scalable and polyglot approach to benchmarking neural
+  code generation, 2023.
+\newblock IEEE Transactions on Software Engineering; humaneval-rs split.
+
+\bibitem[{Fortytwo Network}(2025)]{strandset2025}
+{Fortytwo Network}.
+\newblock Strandset-rust-v1: Apache-2.0 rust code generation and verification
+  dataset, 2025.
+\newblock URL
+  \url{https://huggingface.co/datasets/Fortytwo-Network/Strandset-Rust-v1}.
+
+\bibitem[Liu et~al.(2025)Liu, Chen, Li, Qi, Pang, Du, Lee, and
+  Lin]{liu2025drgrpo}
+Zichen Liu, Changyu Chen, Wenjun Li, Penghui Qi, Tianyu Pang, Chao Du, Wee~Sun
+  Lee, and Min Lin.
+\newblock Understanding r1-zero-like training: A critical perspective, 2025.
+\newblock Dr.GRPO; arXiv:2503.20783.
+
+\bibitem[Luo et~al.(2025)Luo, Tan, Wong, et~al.]{luo2025deepscaler}
+Michael Luo, Sijun Tan, Justin Wong, et~al.
+\newblock Deepscaler: Surpassing o1-preview with a 1.5b model by scaling rl,
+  2025.
+\newblock Iterative context lengthening for small-model RLVR.
+
+\bibitem[{Microsoft Research}(2025)]{phi4mini2025}
+{Microsoft Research}.
+\newblock Phi-4-mini technical report: Compact reasoning and data scaling
+  tradeoffs, 2025.
+\newblock Small-model memorization risks under <1,000-sample SFT.
+
+\bibitem[{Qwen Team}(2024)]{qwen25coder2024}
+{Qwen Team}.
+\newblock Qwen2.5-coder technical report, 2024.
+\newblock arXiv:2409.12186; 3B-Instruct distributed under qwen-research
+  license.
+
+\bibitem[{Qwen Team}(2026)]{qwen35_2026}
+{Qwen Team}.
+\newblock Qwen3.5: Hybrid gated deltanet and partial-rope attention models,
+  2026.
+\newblock URL \url{https://huggingface.co/Qwen/Qwen3.5-4B}.
+
+\bibitem[{SYSUSELab}(2025)]{rustevo2_2025}
+{SYSUSELab}.
+\newblock Rustevo2: Evaluating code language models on rust standard library
+  api evolution, 2025.
+\newblock URL \url{https://huggingface.co/datasets/SYSUSELab/RustEvo2}.
+
+\bibitem[{UCLA, HKU, and Meta AI}(2026)]{opsd2026}
+{UCLA, HKU, and Meta AI}.
+\newblock Self-distilled reasoner: On-policy self-distillation for small
+  language models, 2026.
+\newblock OPSD via privileged ground-truth conditioning.
+
+\bibitem[{Weibo / VibeThinker Team}(2025)]{vibethinker2025}
+{Weibo / VibeThinker Team}.
+\newblock Vibethinker: Spectrum-to-signal principle for compact reasoning
+  models, 2025.
+\newblock Two-stage long-CoT SFT + MGPO + Instruct-RL on 1.5B/3B Qwen2.5 bases.
+
+\bibitem[Yu et~al.(2025)Yu, Zhang, Zhu, et~al.]{yu2025dapo}
+Qiying Yu, Zheng Zhang, Ruofei Zhu, et~al.
+\newblock Dapo: An open-source llm reinforcement learning system at scale,
+  2025.
+\newblock arXiv:2503.14476.
+
+\end{thebibliography}

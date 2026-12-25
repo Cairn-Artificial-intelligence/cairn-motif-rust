@@ -1,0 +1,153 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.0cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage{natbib}
+\usepackage[hidelinks]{hyperref}
+
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parskip}{0.42em}
+\setlength{\parindent}{0pt}
+
+\title{\textbf{When Domain Compression Breaks General Reasoning:\\Compiler-Verified Rust Post-Training and Failure Modes of 3B Models on Consumer 4\,GB GPUs}}
+
+\author{
+  \textbf{Cairn Artificial Intelligence}\\
+  Independent Open Research Lab \quad $\cdot$ \quad \href{https://cairnlab.cv}{cairnlab.cv}\\
+  \small\texttt{CAIRN-TR-2026-03B} (consolidating \texttt{CAIRN-TR-2026-03}) \quad $\cdot$ \quad Weights: \href{https://huggingface.co/CairnLab/motif-rust-3b}{CairnLab/motif-rust-3b}
+}
+
+\date{December 2026}
+
+\begin{document}
+\sloppy
+\maketitle
+
+\begin{abstract}
+Compact open-weight models (2B--4B parameters) trained on consumer or free-tier cloud GPUs often suffer from a sharp gap between automated benchmark gains and interactive usability. We report both the verified gains and an empirical post-mortem of our first Rust specialist line, \textsc{Motif-Rust-3B v1} and its follow-up ablation \textsc{v2}, post-trained from \texttt{Qwen/Qwen2.5-Coder-3B-Instruct} with deterministic \texttt{rustc}/\texttt{clippy-driver} compiler-in-the-loop verification. On narrow single-function Rust synthesis, \textsc{v1} achieves \textbf{100.0\% (30/30) Compile@1 and ClippyClean} with \textbf{86.7\% FP16 / 90.0\% \texttt{Q6\_K} Pass@1} on 100\% blind \textsc{MultiPL-E} \texttt{humaneval-rs [0..29]} ($+23.4$\,pp over non-thinking \texttt{Qwen3.5-4B} and \texttt{MiniCPM5-2B}), \textbf{68.6\% ($+7.1$\,pp)} across the full \textbf{156/156} \textsc{MultiPL-E} suite, \textbf{66.0\% raw / 74.0\% +R1} on 100\% blind \textsc{RustEvo2} ($N=50$), and \textbf{61.4--76.4\,tok/s} inside a real \textbf{NVIDIA RTX 3050 Laptop GPU (4\,GB VRAM)} with \textbf{0.0\,MiB Windows WDDM Shared GPU spillover}. Outside that narrow envelope, however, \textsc{v1} stalled at \textbf{9.5\%--14.3\% Pass@1} on 250+-token stateful Systems Rust, collapsed into placeholder stubs and upstream vendor identity (\emph{Alibaba Cloud}) in multi-turn chat, and our \textsc{v2} small-pool repair ablation (\textbf{62} self-mined pairs at 50\% SFT replay) regressed on \textbf{7/8 blind metrics} despite jumping \textbf{$+12.50$\,pp} on dev. We dissect five root training mistakes, quantify the severe \texttt{Q4\_K\_M} vs.\ \texttt{Q6\_K} quantization cliff on Systems Rust ($-23.8$\,pp Compile@1), release \textsc{v1} openly under \texttt{qwen-research} derivative terms alongside Apache-2.0 code, and document the concrete 2026 thinking-model playbook now guiding \textsc{Motif-4B}.
+\end{abstract}
+
+\section{Introduction and the Benchmark--Usability Paradox}
+On paper, \textsc{Motif-Rust-3B v1} cleared every standard Rust compiler gate we set in \texttt{CAIRN-TR-2026-03}: blind \textsc{MultiPL-E} compilation hit 100.0\%, Clippy cleanliness quadrupled on blind Systems Rust ($9.5\% \to 38.1\%$), borrow-checker errors dropped $5\times$ ($23.8\% \to 4.8\%$), and local \texttt{Q6\_K} inference flew at 61--76\,tok/s (and 135.33\,tok/s during compiler-guided repair in our native Rust workbench \textsc{Cairn Slate}) inside 3{,}477\,MiB VRAM.
+
+Two realistic stress tests immediately exposed where those gains stopped:
+\begin{enumerate}
+  \item \textbf{Multi-constraint Systems Rust (\textsc{Cairn Systems}, 21 blind tasks):} Even when \textsc{v1} produced cleanly compiling code on 57.1\% (FP16) to 66.7\% (\texttt{Q6\_K}) of tasks, \textbf{10/21} compiling solutions failed unit edge-case assertions (\texttt{test\_fail}), pinning raw Pass@1 at 9.5\%--14.3\%.
+  \item \textbf{Interactive multi-turn chat (Russian HTML5 Canvas Flappy Bird test):} Outside single-turn Rust prompts, \textsc{v1} emitted empty placeholder stubs (\texttt{// Add Flappy Bird code here}), lost state across turns, and claimed to be created by \emph{Alibaba Cloud}.
+\end{enumerate}
+
+Publishing both the real compiler improvements and the failure anatomy helps other small labs avoid burning scarce GPU quotas on the same traps.
+
+\section{Zero-Leakage Protocol and Verifier Architecture}
+All Rust verification runs through single-file \texttt{clippy-driver --edition=2021 --error-format=json} (\texttt{rustc 1.100.1 / clippy 0.1.100} in cloud; \texttt{rustc 1.98.0 / clippy 0.1.98} locally) in $\sim$0.16--0.94\,s per candidate with no Cargo overhead. A static anti-cheat filter rejects \texttt{unsafe}, \texttt{std::fs}, \texttt{std::process::Command}, \texttt{transmute}, and \texttt{todo!}. Dense RLVR reward in $[0,1]$ allocates $+0.25$ for compilation, $+0.10$ for zero Clippy warnings, $+0.55$ for passing all unit and hidden stress tests, and $+0.10$ for token efficiency (with \texttt{v2\_pass\_focus} in \textsc{v2} reweighting to $0.15$ compile / $0.75$ pass).
+
+We enforce strict split isolation across three suites:
+\begin{itemize}
+  \item \textbf{\textsc{MultiPL-E} \texttt{humaneval-rs} ($N=156$)} \citep{benallal2022multiple}: partitioned into \textbf{blind [0..29]} ($N=30$, never seen in SFT or RLVR), \textbf{dev [30..45]} ($N=16$, checkpoint selection only), and \textbf{RLVR prompt pool [46..155]} ($N=110$). Stage~A SFT (\textsc{Strandset-Rust-v1} \citep{strandset2025}) never saw any of the 156 tasks.
+  \item \textbf{\textsc{SYSUSELab/RustEvo2} ($N=50$)} \citep{rustevo2_2025}: 100\% blind Rust stdlib API-evolution tasks pre-filtered for dataset \texttt{"INCORRECT CODE"} sentinels and verified solvable under local \texttt{rustc 1.98.0 --test}.
+  \item \textbf{\textsc{Cairn Rust Systems} ($N=21$ blind)}: disjoint from the 41-task Systems training/dev bank (0 overlap).
+  \item \textbf{Consumer 4\,GB hardware gate:} Headless \texttt{llama-server.exe} (\texttt{llama.cpp b13559 CUDA 13.5}, \texttt{-ngl 99 -c 8192 -np 1 -fa on -ctk q8\_0 -ctv q8\_0}) on Windows~10 \texttt{RTX 3050 Laptop GPU (4096\,MiB)}, continuously polling both \texttt{nvidia-smi} Dedicated VRAM and Windows WDDM \texttt{Shared Usage} (requiring Shared $\Delta < 128$\,MiB for true full-GPU certification), plus byte-exact \textbf{Tokenization Parity (3/3 PASS)} between Hugging Face \texttt{apply\_chat\_template} and \texttt{llama-tokenize}.
+\end{itemize}
+
+\section{Quantitative Results}
+
+\subsection{4-Model Baseline Showdown, \textsc{v1} Release, and \textsc{v2} Ablation (FP16, Blind)}
+Table~\ref{tab:blind} compares four candidate bases against \textsc{Motif-Rust-3B v1} (Stage~A SFT: 3{,}200 \textsc{Strandset-Rust-v1} examples, dev-selected \texttt{step 200}; Stage~B RLVR: 40 steps $\times$ $G=4$, \texttt{Dr.GRPO+DAPO+MGPO+80/20} \citep{yu2025dapo,liu2025drgrpo}) and the \textsc{v2} ablation (50 SFT steps warm-started from \textsc{v1} + 18 batched RLVR steps $\times$ $G=6$). Figure~\ref{fig:rust} summarizes the progression.
+
+\begin{table}[h]
+\centering
+\caption{Blind held-out FP16 evaluation across \textsc{MultiPL-E [0..29]} ($N=30$) and \textsc{Cairn Systems} ($N=21$).}
+\label{tab:blind}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}lrrrrrrrr@{}}
+\toprule
+Model (FP16, Blind Splits) & ME Comp & ME Pass@1 & ME Clippy & Sys Comp & Sys Pass@1 & Sys +R1 & Sys Clippy & Sys BC\% \\
+\midrule
+\texttt{Qwen/Qwen3.5-2B} (non-thinking) & 70.0\% & 46.7\% & 70.0\% & 19.0\% & 9.5\% & 9.5\% & 9.5\% & --- \\
+\texttt{openbmb/MiniCPM5-2B} (non-thinking) & 66.7\% & 63.3\% & 60.0\% & 19.1\% & 9.5\% & 9.5\% & 9.5\% & 4.8\% \\
+\texttt{Qwen/Qwen3.5-4B} (non-thinking) & 83.3\% & 63.3\% & 83.3\% & 23.8\% & 14.3\% & \textbf{28.6\%} & 9.5\% & 19.1\% \\
+Base \texttt{Qwen2.5-Coder-3B-Instruct} & 86.7\% & 76.7\% & 70.0\% & 28.6\% & \textbf{19.1\%} & 23.8\% & 9.5\% & 23.8\% \\
+\midrule
+\textsc{Motif-Rust-3B v1} Stage~A SFT & 96.7\% & \textbf{86.7\%} & 96.7\% & 52.4\% & 9.5\% & 23.8\% & 23.8\% & \textbf{4.8\%} \\
+\textbf{\textsc{Motif-Rust-3B v1} RLVR (Release)} & \textbf{100.0\%} & \textbf{86.7\%} & \textbf{100.0\%} & \textbf{57.1\%} & 9.5\% & 23.8\% & \textbf{38.1\%} & \textbf{4.8\%} \\
+\textsc{Motif-Rust-3B v2} (Repair Ablation) & 96.7\% & 83.3\% & 93.3\% & 47.6\% & 14.3\% & 19.1\% & 23.8\% & 14.3\% \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.96\linewidth]{figures/motif_rust_3b_results.png}
+\caption{\textsc{Motif-Rust-3B v1} evaluation summary across \textsc{MultiPL-E humaneval-rs} (blind [0..29] and full 156/156 split breakdown), \textsc{Cairn Rust Systems} ($N=21$), and the full-156 accuracy vs.\ token-brevity Pareto front.}
+\label{fig:rust}
+\end{figure}
+
+\subsection{Full 156/156 \textsc{MultiPL-E} and Local RTX 3050m 4\,GB Verification (\textsc{v1})}
+Table~\ref{tab:full156} reports all three checkpoints across the full official 156-task \textsc{MultiPL-E humaneval-rs} suite, and Table~\ref{tab:rtx} compares \texttt{Q6\_K} (2.36\,GiB) and \texttt{Q4\_K\_M} (1.80\,GiB) on the physical 4\,GB laptop GPU.
+
+\begin{table}[h]
+\centering
+\caption{Full official 156/156 \textsc{MultiPL-E humaneval-rs} evaluation (FP16, \texttt{temp=0.0}, \texttt{repair=0}).}
+\label{tab:full156}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}lrrrrrrrr@{}}
+\toprule
+Checkpoint & Full 156 Pass & Comp@1 & Clippy & Blind [0..29] & Dev [30..45] & Pool [46..155] & Toks & Mean $H$ \\
+\midrule
+Base \texttt{Qwen2.5-Coder-3B-Instruct} & 61.5\% (96/156) & 85.9\% & 71.8\% & 76.7\% & 68.8\% & 56.4\% & 109.2 & 0.141 \\
+\textsc{Motif-Rust-3B v1} Stage~A SFT & 63.5\% (99/156) & 82.0\% & 77.6\% & \textbf{86.7\%} & \textbf{81.2\%} & 54.5\% & \textbf{75.1} & 0.217 \\
+\textbf{\textsc{Motif-Rust-3B v1} Stage~B RLVR} & \textbf{68.6\% (107/156)} & \textbf{88.5\%} & \textbf{81.4\%} & \textbf{86.7\%} & \textbf{81.2\%} & \textbf{61.8\%} & 79.4 & 0.199 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{Local \texttt{RTX 3050m 4\,GB} GGUF verification of \textsc{Motif-Rust-3B v1} (8K \texttt{Q8\_0} KV, \texttt{-fa on}, \texttt{Shared $\Delta = 0.0$\,MiB} on every row).}
+\label{tab:rtx}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}llrrrrrrrr@{}}
+\toprule
+Suite & Quant (Size) & Comp@1 & Pass@1 & +R1 & Clippy & Toks & Tok/s & Peak MiB & Shared $\Delta$ \\
+\midrule
+Blind \textsc{MultiPL-E [0..29]} & \textbf{\texttt{Q6\_K} (2.36\,GiB)} & \textbf{100.0\%} & \textbf{90.0\%}$^*$ & --- & --- & 55.0 & 60.7 & 3477 & \textbf{0.0} \\
+Blind \textsc{MultiPL-E [0..29]} & \texttt{Q4\_K\_M} (1.80\,GiB) & 96.7\% & 83.3\% & --- & --- & 55.6 & \textbf{75.1} & 2897 & \textbf{0.0} \\
+Blind \textsc{Cairn Systems (21)} & \textbf{\texttt{Q6\_K} (2.36\,GiB)} & \textbf{66.7\%} & \textbf{14.3\%} & --- & \textbf{38.1\%} & 240.1 & 61.4 & 3477 & \textbf{0.0} \\
+Blind \textsc{Cairn Systems (21)} & \texttt{Q4\_K\_M} (1.80\,GiB) & 42.9\% & 4.8\% & --- & 28.6\% & 238.4 & \textbf{76.8} & 2897 & \textbf{0.0} \\
+Blind \textsc{RustEvo2 (50)} & \textbf{\texttt{Q6\_K} (2.36\,GiB)} & \textbf{74.0\%} & \textbf{66.0\%} & \textbf{74.0\%} & --- & 46.4 & 61.2 & 3467 & \textbf{0.0} \\
+Blind \textsc{RustEvo2 (50)} & \texttt{Q4\_K\_M} (1.80\,GiB) & 70.0\% & 62.0\% & 72.0\% & --- & 47.7 & \textbf{76.3} & 2889 & \textbf{0.0} \\
+\bottomrule
+\end{tabular}}
+\\[0.25em]
+\raggedright\scriptsize $^*$ $+3.3$\,pp ($+1/30$ task) vs.\ T4 FP16 (86.7\%) reflects greedy tie-breaking variance between \texttt{CUDA sm\_86} and \texttt{PyTorch Turing FP16}, not quantization creating new knowledge. With \texttt{ngram-simple} speculation, \texttt{Q6\_K} hits 76.4\,tok/s (refactor) and 135.33\,tok/s inside \textsc{Cairn Slate} auto-repair; \texttt{Q4\_K\_M} hits 96.65\,tok/s.
+\end{table}
+
+\section{Forensic Analysis: Five Training Mistakes}
+\begin{enumerate}
+  \item \textbf{Choosing a 2024 non-thinking base (\texttt{Qwen2.5-Coder-3B-Instruct}):} It won our non-thinking showdown (76.7\% vs.\ 63.3\% for \texttt{Qwen3.5-4B} without \texttt{<think>}), yet lacks native chain-of-thought conditioning \citep{qwen25coder2024}. Without a scratchpad, a 3B dense model must emit stateful invariants, lifetimes, and trait bounds in one left-to-right pass. Even \textsc{VibeThinker-3B} \citep{vibethinker2025}, built on the same base weights, required two-stage full-parameter SFT on $>$5{,}000-token traces and 16K--32K RL scaling.
+  \item \textbf{\textsc{v2} small-pool self-distillation collapse (62 pairs @ 50\% SFT replay):} To fix \textsc{v1}'s 10/21 Systems \texttt{test\_fail} ceiling, we mined 78 verified trajectories (41 direct refs + 37 \textsc{v1} failure$\to$fix pairs; 62 train after excluding 16 dev items) and ran 50 SFT steps at 50\% replay against \textsc{Strandset-Rust-v1}. Top-2 LoRA merging jumped \textbf{$+12.50$\,pp} on zero-leakage dev ($53.12\% \to 65.62\%$; an earlier 100-step run already overfit back to 53.1\% while loss fell to 0.1458). On blind held-out sets, however, \textsc{v2} regressed on \textbf{7 of 8 metrics} (\textsc{MultiPL-E} $86.7\% \to 83.3\%$, Systems Comp $57.1\% \to 47.6\%$, Clippy $38.1\% \to 23.8\%$, BC errors tripled $4.8\% \to 14.3\%$). Repeating 62 mostly self-mined pairs $\sim 3.2\times$ at 50\% share reproduced the $<1{,}000$-sample memorization trap documented for small models \citep{phi4mini2025}.
+  \item \textbf{Sparse-reward short-horizon RLVR (18 steps, 640-token cap, 33 tasks):} In Stage~B-\textsc{v2}, steps 1--6 saw 16.7\%--33.3\% compile rate and 0\%--25\% pass rate. Although RLVR began recovering by steps 17--18 (58.3\%--66.7\% compile, 25\%--33.3\% pass), 18 steps on 33 hard tasks yields zero pass gradient whenever 0/6 rollouts pass. Our Dev Guard correctly kept \texttt{step 0} (65.62\%). Dense per-token \textbf{On-Policy Self-Distillation (OPSD)} \citep{opsd2026} avoids sparse 0/6 collapse.
+  \item \textbf{Zero general, multi-turn, or identity replay (``domain compression amnesia''):} Training exclusively on single-turn English Rust functions compressed responses by $-31.2\%$ ($109.2 \to 75.1$ tok), creating a brevity bias that emitted lazy stubs (\texttt{// Add code here}) in multi-turn chat and left upstream vendor identity untouched.
+  \item \textbf{Underestimating 4-bit quantization loss on complex code:} \texttt{Q4\_K\_M} retained 96.2\% of FP16 Pass@1 on short 55-token \textsc{MultiPL-E} tasks, yet dropped \textbf{$-14.2$\,pp} Systems Compile@1 vs.\ FP16 (\textbf{$-23.8$\,pp} vs.\ \texttt{Q6\_K}: 66.7\% $\to$ 42.9\%) and halved Systems Pass@1 ($9.5\% \to 4.8\%$). Because \texttt{Qwen2.5-Coder-3B} has only 2 KV heads (76\,MiB measured delta for 4K$\to$8K \texttt{Q8\_0} KV), \texttt{Q6\_K} fits 100\% inside 4\,GB VRAM with 618\,MiB headroom and beats \texttt{Q4\_K\_M} on all three independent benchmarks.
+\end{enumerate}
+
+\section{Honest Capability Envelope and Engineering Wins}
+\textsc{Motif-Rust-3B v1} is \textbf{not} a general chatbot, multilingual assistant, or UI/game generator. It excels strictly inside three verifiable 4\,GB offline niches: (1) single-function Rust synthesis (100\% blind Compile@1, 90.0\% \texttt{Q6\_K} Pass@1, 61--76\,tok/s); (2) compiler-guided automated repair (\textsc{RustEvo2} $66.0\% \to 74.0\%$ +R1; 135.33\,tok/s in \textsc{Cairn Slate}); and (3) borrow-checker hygiene ($5\times$ fewer BC errors, $4\times$ ClippyClean, 0\% \texttt{unsafe}).
+
+Three infrastructure wins transfer forward directly: (a) \textbf{batched $G=6$ RLVR rollouts} (\texttt{num\_return\_sequences=G} + chunked \texttt{old\_lp} prefill) cutting T4 step time \textbf{3.7$\times$} ($\sim$350\,s $\to$ $\sim$100\,s/step, 8.3\,GiB VRAM); (b) automatic \textbf{Pass@1 Dev Guard} rejecting overfitting and noisy RL drift; and (c) strict release hygiene (shipping \textsc{v1} over \textsc{v2} despite $+12.5$\,pp dev gains, plus Tokenization Parity 3/3 and WDDM Shared $\Delta$ verification).
+
+\section{The 2026 Playbook (\textsc{Motif-4B} on \texttt{Qwen3.5-4B})}
+Every lesson above now drives \texttt{cairn-motif-4b} (\texttt{CAIRN-TR-2026-05}): (1) native \texttt{<think>} Apache-2.0 hybrid base \texttt{Qwen/Qwen3.5-4B} \citep{qwen35_2026} (3:1 Gated DeltaNet + Partial-RoPE GQA, 32\,KiB/tok KV, fitting 4\,GB VRAM in \texttt{Q4\_K\_M}); (2) custom exact 256-token chunked LM-head CE/OPSD trainer eliminating the $\sim$9\,GiB FP32 logits spike of the 248K vocabulary ($36\times$ memory reduction on 15\,GB T4); (3) mandatory \textbf{75/25 anti-amnesia blend} with multi-turn RU/EN replay, blind-disjoint Cairn identity pairs (5\%), and strict anti-stub filtering; (4) dense \textbf{OPSD} \citep{opsd2026} + \textbf{ROSD}; and (5) iterative-context deterministic RLVR \citep{luo2025deepscaler} against \texttt{rustc} and headless Chrome Playwright.
+
+\section*{License Notice and Artifacts}
+Cairn training code, verifiers, and evaluation suites are \textbf{Apache-2.0}; merged \textsc{Motif-Rust-3B} derivative weights inherit \texttt{qwen-research} (non-commercial research) from \texttt{Qwen/Qwen2.5-Coder-3B-Instruct}. Weights, GGUFs (\texttt{Q6\_K}, \texttt{Q4\_K\_M}), and raw JSON traces are published at \url{https://huggingface.co/CairnLab/motif-rust-3b} and \url{https://github.com/Cairn-Artificial-intelligence/cairn-motif-rust}.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+\end{document}
