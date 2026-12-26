@@ -158,3 +158,22 @@ To test whether a targeted second-stage Systems-repair curriculum could convert 
 1. **`Motif-Rust-3B v1` Remains the Official Production Release (`CairnLab/motif-rust-3b`):** While `v2` lifted FP16 blind Systems raw Pass@1 by `+4.8 pp` (`9.5% → 14.3%`), it regressed on `7/8` blind metrics (`-3.4 pp` MultiPL-E Pass@1, `-9.5 pp` Systems Compile@1, `-14.3 pp` ClippyClean, `3×` more borrow-checker errors), and `v1 Q6_K` on `RTX 3050m` already achieves `14.3%` blind Systems Pass@1 alongside `66.7%` Systems Compile@1 and `90.0%` (`100%` Compile) MultiPL-E. We therefore keep `v1` as the release artifact and do **not** promote `v2`.
 2. **Empirically Confirmed Rule for Small Models (`≤4B`):** Repeating **only `62` self-distilled trajectories** at a `50%` SFT replay ratio causes sharp dev memorization (`+12.5 pp` dev) while eroding broad compiler/borrow-checker generalization (directly reproducing the `Phi-4-mini / LIMO <1,000`-sample warning). Breaking the `25%+` blind Systems ceiling requires **thousands of diverse multi-crate Rust verification tasks** (not `<100` self-mined pairs) and a fresher 2026 base architecture.
 3. **Permanent Engineering Win:** Batched `num_return_sequences=G` RLVR generation (`scripts/train_rlvr_rust.py`, commit `999ee71`) delivered a verified **`3.7×` T4 speedup** (`~350s → ~100s/step`, `100%` GPU utilization, `8.3 GiB` peak VRAM) that transfers directly to **`Motif-UI-4B`** and **`Chord-4B`**.
+
+---
+
+## 9. External Head-to-Head Check: `google/gemma-4-E2B-it` (`5.10B` Total / PLE Edge, Dec 2026)
+
+To benchmark `Motif-Rust-3B v1` honestly against the strongest late-2026 edge model that fits inside `4 GB VRAM`, we evaluated **`google/gemma-4-E2B-it`** (`Apache-2.0`, `5.10B` total parameters with Per-Layer Embeddings) in two exact conditions (`--reasoning off`, `temp=0.0`):
+- **Unquantized `torch.bfloat16` (`9.549 GiB` peak VRAM, Colab Tesla T4, `988/988` BF16 tensors, `0` leaked think tags):** 51-task blind Rust suite (`MultiPL-E [0..29]` + `Cairn Systems (21)`).
+- **`Q4_K_M` GGUF (`2.893 GiB` file, `RTX 3050m 4 GB`, `llama.cpp b13559`):** 51-task blind Rust suite + official **`SYSUSELab/RustEvo2` (`N=50`, `repair_turns=1`)**.
+
+| Model / Precision | `MultiPL-E [0..29]` Comp / Pass@1 | `Cairn Systems (21)` Comp / Pass@1 / Clippy | `RustEvo2 (50)` Comp / Raw Pass@1 / `+R1` | `RustEvo2` Mean Tok |
+|---|---:|---:|---:|---:|
+| **`Motif-Rust-3B v1` (`Q6_K`, `2.36 GiB`)** | **`100.0%` / `90.0%`** | **`66.7%`** / `14.3%` / **`38.1%`** | **`74.0%` / `66.0%` / `74.0%`** | **`46.4`** |
+| `Motif-Rust-3B v1` (`Q4_K_M`, `1.80 GiB`) | `96.7%` / `83.3%` | `42.9%` / `4.8%` / `28.6%` | `70.0%` / `62.0%` / `72.0%` | `47.7` |
+| `google/gemma-4-E2B-it` (`BF16`, `9.55 GiB` T4) | `93.3%` / `86.7%` | **`66.7%` / `52.4%`** / `33.3%` | — | — |
+| `google/gemma-4-E2B-it` (`Q4_K_M`, `2.89 GiB` 4 GB) | `93.3%` / `86.7%` (`QR_q=100.0%`) | `61.9%` / **`52.4%`** (`QR_q=100.0%`) / **`38.1%`** | `68.0%` / `54.0%` / `60.0%` (`0` think chars) | `266.5` |
+
+**Honest Interpretation:**
+- **Where `Motif-Rust-3B v1 (Q6_K)` wins:** **`+12.0 pp` Raw Pass@1** (`66.0%` vs `54.0%`) and **`+14.0 pp` `+R1`** (`74.0%` vs `60.0%`) on **`SYSUSELab/RustEvo2`**, **`+3.3 pp` Pass@1 / `+6.7 pp` Compile@1** on blind **`MultiPL-E [0..29]`**, and **`5.7×` briefer responses** (`46.4` vs `266.5` tokens) on API-evolution coding.
+- **Where `Gemma-4-E2B-it` wins:** **`52.4%` (`11/21`) vs `14.3%` (`3/21`)** blind `Cairn Systems` Pass@1 (**`3.67×`** higher) with zero 4-bit Pass@1 loss (`QR_q = 100.0%` on both suites), making `Gemma-4-E2B-it` a strong future base candidate for `Motif-Rust-v3` and `Motif-UI`. *(Note: during the local `RustEvo2` run, concurrent user desktop apps occupied ~`1.0 GiB` extra VRAM beyond startup `303 MiB`; `llama-server` itself remained stable at `~1.55–1.62 GiB` delta.)*

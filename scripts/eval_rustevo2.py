@@ -37,12 +37,21 @@ from local_bench_rtx3050m import (  # noqa: E402
 from motif_rust.rustevo2 import load_rustevo2_tasks, verify_rustevo2_candidate  # noqa: E402
 
 
+NEUTRAL_SYSTEM_PROMPT = (
+    "You are a Rust systems programmer. Write clean, idiomatic, safe Rust 2021 code using only "
+    "the standard library (no `unsafe`, no `fn main()`). Output your final code inside a single "
+    "```rust code block."
+)
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description="Local RTX 3050m Evaluation on SYSUSELab/RustEvo2")
     p.add_argument("--llama-bin", required=True)
     p.add_argument("--gguf", required=True)
     p.add_argument("--quant-label", default="Q6_K")
+    p.add_argument("--model-org", default="CairnLab")
     p.add_argument("--model-name", default="motif-rust-3b")
+    p.add_argument("--reasoning-off", action="store_true")
     p.add_argument("--device-name", default="NVIDIA GeForce RTX 3050 Laptop GPU (4 GB)")
     p.add_argument("--limit", type=int, default=50)
     p.add_argument("--repair-turns", type=int, default=1)
@@ -74,12 +83,16 @@ def main() -> int:
         flash_attn=True,
         ngl=99,
         ngram_spec=False,
+        reasoning_off=args.reasoning_off,
     )
     mon = PeakGpuMemoryMonitor(interval_sec=0.5)
     mon.start()
     server_log = out_dir / f"llama_server_{args.quant_label.lower()}.log"
     log_fh = server_log.open("w", encoding="utf-8")
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=log_fh, text=True)
+
+    full_model_id = f"{args.model_org}/{args.model_name}"
+    sys_prompt = SYSTEM_PROMPT if args.model_org == "CairnLab" else NEUTRAL_SYSTEM_PROMPT
 
     rows: list[dict[str, Any]] = []
     traces: list[dict[str, Any]] = []
@@ -90,11 +103,19 @@ def main() -> int:
         exp_id = f"{args.model_name}-{args.quant_label.lower()}-rustevo2"
         for idx, task in enumerate(tasks, 1):
             msgs = [
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": sys_prompt},
                 {"role": "user", "content": task.format_instruct_prompt()},
             ]
-            out = _chat_completion(port, msgs, max_tokens=args.max_tokens, temperature=0.0, seed=2027)
+            out = _chat_completion(
+                port,
+                msgs,
+                max_tokens=args.max_tokens,
+                temperature=0.0,
+                seed=2027,
+                disable_thinking=args.reasoning_off,
+            )
             ver = verify_rustevo2_candidate(task, out["content"])
+            reasoning_chars = int(out.get("reasoning_chars") or 0)
 
             passed_r1 = ver.passed_tests
             repaired = False
@@ -111,7 +132,15 @@ def main() -> int:
                         ),
                     },
                 ]
-                out2 = _chat_completion(port, rep_msgs, max_tokens=args.max_tokens, temperature=0.0, seed=2027)
+                out2 = _chat_completion(
+                    port,
+                    rep_msgs,
+                    max_tokens=args.max_tokens,
+                    temperature=0.0,
+                    seed=2027,
+                    disable_thinking=args.reasoning_off,
+                )
+                reasoning_chars += int(out2.get("reasoning_chars") or 0)
                 ver2 = verify_rustevo2_candidate(task, out2["content"])
                 passed_r1 = ver2.passed_tests
                 repaired = ver2.passed_tests
@@ -131,12 +160,13 @@ def main() -> int:
                     "failure_mode": ver.failure_mode,
                     "tokens": out["generated_tokens"],
                     "decode_tps": out["decode_tps"],
+                    "reasoning_chars": reasoning_chars,
                 }
             )
             traces.append(
                 build_cairn_trace_record(
                     experiment_id=exp_id,
-                    model=f"CairnLab/{args.model_name}",
+                    model=full_model_id,
                     quantization=args.quant_label,
                     device=args.device_name,
                     task_id=f"rustevo2/{task.task_id}",
@@ -169,8 +199,9 @@ def main() -> int:
     n = max(len(rows), 1)
     summary = {
         "benchmark": "SYSUSELab/RustEvo2 (verified stdlib subset)",
-        "model": f"CairnLab/{args.model_name}",
+        "model": full_model_id,
         "quantization": args.quant_label,
+        "reasoning_off": bool(args.reasoning_off),
         "n": len(rows),
         "compile_at_1_pct": round(100.0 * sum(r["compiled"] for r in rows) / n, 2),
         "pass_at_1_pct": round(100.0 * sum(r["passed"] for r in rows) / n, 2),
@@ -179,6 +210,7 @@ def main() -> int:
         "type_trait_err_pct": round(100.0 * sum(r["type_trait_error"] for r in rows) / n, 2),
         "mean_tokens": round(sum(r["tokens"] for r in rows) / n, 1),
         "mean_decode_tps": round(sum(float(r["decode_tps"] or 0.0) for r in rows) / n, 2),
+        "total_reasoning_chars": sum(int(r.get("reasoning_chars") or 0) for r in rows),
         "memory": mem,
     }
     tag = args.quant_label.lower()

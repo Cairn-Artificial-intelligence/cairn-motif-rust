@@ -130,8 +130,35 @@ def build_cairn_trace_record(
     }
 
 
+_DGPU_INSTANCE: str | None = None
+
+
+def _detect_dgpu_instance() -> str | None:
+    if os.name != "nt":
+        return None
+    ps_cmd = (
+        "$ded = (Get-Counter '\\GPU Adapter Memory(*)\\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples | "
+        "Sort-Object CookedValue -Descending | Select-Object -First 1; "
+        "if ($ded) { $ded.InstanceName }"
+    )
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip()
+    except Exception:
+        pass
+    return None
+
+
 def query_gpu_memory_mib() -> dict[str, float]:
-    """Query Dedicated VRAM (nvidia-smi) and Windows Shared GPU Memory (WDDM counter)."""
+    """Query Dedicated VRAM (nvidia-smi) and dGPU-LUID-isolated Windows Shared GPU Memory (WDDM counter)."""
+    global _DGPU_INSTANCE
     dedicated = 0.0
     shared = 0.0
     try:
@@ -149,24 +176,26 @@ def query_gpu_memory_mib() -> dict[str, float]:
         pass
 
     if os.name == "nt":
-        try:
-            ps_cmd = (
-                "Get-Counter '\\GPU Adapter Memory(*)\\Shared Usage' -ErrorAction SilentlyContinue | "
-                "ForEach-Object { $_.CounterSamples | Measure-Object -Property CookedValue -Maximum | "
-                "Select-Object -ExpandProperty Maximum }"
-            )
-            proc = subprocess.run(
-                ["powershell", "-NoProfile", "-Command", ps_cmd],
-                capture_output=True,
-                text=True,
-                timeout=8,
-                check=False,
-            )
-            if proc.returncode == 0 and proc.stdout.strip():
-                val = float(proc.stdout.strip().replace(",", "."))
-                shared = val / (1024.0 * 1024.0)
-        except Exception:
-            pass
+        if _DGPU_INSTANCE is None:
+            _DGPU_INSTANCE = _detect_dgpu_instance()
+        if _DGPU_INSTANCE:
+            try:
+                ps_cmd = (
+                    f"$s = (Get-Counter \"\\GPU Adapter Memory({_DGPU_INSTANCE})\\Shared Usage\" "
+                    "-ErrorAction SilentlyContinue).CounterSamples | Select-Object -First 1 -ExpandProperty CookedValue; "
+                    "if ($null -ne $s) { [math]::Round($s / 1MB, 1) } else { 0 }"
+                )
+                proc = subprocess.run(
+                    ["powershell", "-NoProfile", "-Command", ps_cmd],
+                    capture_output=True,
+                    text=True,
+                    timeout=6,
+                    check=False,
+                )
+                if proc.returncode == 0 and proc.stdout.strip():
+                    shared = float(proc.stdout.strip().replace(",", "."))
+            except Exception:
+                pass
     return {"dedicated_mib": round(dedicated, 1), "shared_mib": round(shared, 1)}
 
 
@@ -185,6 +214,12 @@ class PeakGpuMemoryMonitor:
 
     def start(self) -> None:
         self.baseline = self._query_fn()
+        if os.name == "nt" and self._query_fn is query_gpu_memory_mib:
+            for _ in range(3):
+                if self.baseline["shared_mib"] > 0.0:
+                    break
+                time.sleep(0.5)
+                self.baseline = self._query_fn()
         self.peak_dedicated_mib = self.baseline["dedicated_mib"]
         self.peak_shared_mib = self.baseline["shared_mib"]
         self.samples = 1
@@ -239,6 +274,7 @@ def build_llama_server_cmd(
     flash_attn: bool,
     ngl: int,
     ngram_spec: bool = False,
+    reasoning_off: bool = False,
 ) -> list[str]:
     """Build verified `llama.cpp b13559+` server CLI invocation for consumer 4 GB VRAM GPUs."""
     cmd = [
@@ -261,6 +297,8 @@ def build_llama_server_cmd(
         "64",
         "--jinja",
     ]
+    if reasoning_off:
+        cmd.extend(["--reasoning", "off"])
     if flash_attn:
         cmd.extend(["-fa", "on"])
     if kv_type != "f16":
@@ -305,9 +343,10 @@ def _chat_completion(
     temperature: float = 0.0,
     seed: int = 2027,
     timeout_sec: float = 180.0,
+    disable_thinking: bool = False,
 ) -> dict[str, Any]:
     url = f"http://127.0.0.1:{port}/v1/chat/completions"
-    payload = {
+    payload: dict[str, Any] = {
         "model": "local-gguf",
         "messages": messages,
         "max_tokens": max_tokens,
@@ -316,6 +355,8 @@ def _chat_completion(
         "seed": seed,
         "stream": False,
     }
+    if disable_thinking:
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
@@ -327,7 +368,9 @@ def _chat_completion(
         body = json.loads(resp.read().decode("utf-8"))
     elapsed = time.perf_counter() - t0
     choice = (body.get("choices") or [{}])[0]
-    content = str(((choice.get("message") or {}).get("content")) or "")
+    msg = choice.get("message") or {}
+    content = str(msg.get("content") or "")
+    reasoning_chars = len(str(msg.get("reasoning_content") or ""))
     timings = body.get("timings") or {}
     usage = body.get("usage") or {}
     pred_n = int(timings.get("predicted_n") or usage.get("completion_tokens") or 0)
@@ -338,6 +381,7 @@ def _chat_completion(
         pred_tps = pred_n / elapsed
     return {
         "content": content,
+        "reasoning_chars": reasoning_chars,
         "prompt_tokens": prompt_n,
         "generated_tokens": pred_n,
         "prompt_tps": round(float(prompt_tps), 2) if prompt_tps is not None else None,
