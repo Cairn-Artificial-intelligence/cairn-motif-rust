@@ -504,6 +504,7 @@ def run_local_quantization_retention_eval(
     ngl: int,
     max_new_tokens: int,
     out_dir: Path,
+    reasoning_off: bool = False,
 ) -> dict[str, Any]:
     from motif_rust.datasets import MultiPLERustTask, load_multiple_e_humaneval_rs
     from motif_rust.tasks import RustSystemsTask, select_systems_tasks
@@ -527,6 +528,7 @@ def run_local_quantization_retention_eval(
         flash_attn=True,
         ngl=ngl,
         ngram_spec=False,
+        reasoning_off=reasoning_off,
     )
     mon = PeakGpuMemoryMonitor(interval_sec=0.5)
     mon.start()
@@ -655,6 +657,7 @@ def main() -> int:
     p.add_argument("--eval-context", type=int, default=8192)
     p.add_argument("--eval-kv-type", default="q8_0")
     p.add_argument("--eval-max-tokens", type=int, default=1024)
+    p.add_argument("--reasoning-off", action="store_true", help="Pass --reasoning off to llama-server for non-thinking apples-to-apples Rust eval")
     p.add_argument("--fp16-pass-pct", type=float, default=None, help="FP16 blind MultiPL-E Pass@1 % for QR_q calculation")
     args = p.parse_args()
 
@@ -717,6 +720,7 @@ def main() -> int:
             ngl=99,
             max_new_tokens=args.eval_max_tokens,
             out_dir=out_dir,
+            reasoning_off=args.reasoning_off,
         )
     return 0
 
